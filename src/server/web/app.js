@@ -150,6 +150,7 @@ function setArcTheme(themeName, persist = true) {
   const valid = ["periwinkle", "sunset", "glacier", "midnight", "ember"];
   const next = valid.includes(themeName) ? themeName : "periwinkle";
   state.theme = next;
+  document.documentElement.dataset.theme = next;
   $("#arc-shell").dataset.theme = next;
   document.querySelectorAll("#theme-dots .space-dot-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.theme === next);
@@ -670,13 +671,14 @@ function renderHeatmapView() {
     : [...daily].reverse().find((d) => d.total > 0);
   if (pickedDay) {
     detailEl.hidden = false;
+    const installedSet = new Set((state.report?.skills || []).map((s) => s.name));
     const chips =
       pickedDay.topSkills.length > 0
         ? pickedDay.topSkills
-            .map(
-              (x) =>
-                `<button type="button" class="pill" style="cursor:pointer" data-open-drawer="${esc(x.skill)}">${esc(x.skill)} · ${x.count}次</button>`
-            )
+            .map((x) => {
+              const isGlobal = installedSet.has(x.skill);
+              return `<button type="button" class="pill ${isGlobal ? "" : "usage-cold"}" style="cursor:pointer" data-open-drawer="${esc(x.skill)}" title="${isGlobal ? "点击查看技能详情" : "来自历史会话（项目级或已卸载技能）"}">${esc(x.skill)} · ${x.count}次${isGlobal ? "" : " (项目/历史)"}</button>`;
+            })
             .join(" ")
         : `<span style="color:var(--muted)">当天无技能调用记录</span>`;
     detailEl.innerHTML = `
@@ -1119,10 +1121,19 @@ async function openDrawer(skillName) {
   state.drawerSkill = skillName;
   $("#peek-modal").classList.add("open");
   $("#drawer-name").textContent = skillName;
+  $("#drawer-badges").innerHTML = "";
+  $("#drawer-desc").textContent = "正在加载技能信息...";
+  $("#drawer-agents").innerHTML = "";
+  $("#drawer-source").innerHTML = "";
+  $("#drawer-telemetry-block").hidden = true;
+  $("#drawer-scripts-block").hidden = true;
+  $("#drawer-defects-block").hidden = true;
+  $("#drawer-snapshots-block").hidden = true;
   $("#drawer-md").textContent = "正在读取技能说明...";
 
   try {
     const data = await api(`/api/skill-detail?name=${encodeURIComponent(skillName)}`);
+    if (state.drawerSkill !== skillName) return;
     const sk = data.skill;
 
     $("#drawer-badges").innerHTML = `
@@ -1240,6 +1251,12 @@ async function openDrawer(skillName) {
 
     $("#drawer-md").textContent = data.markdown || "(无 SKILL.md 内容)";
   } catch (err) {
+    if (state.drawerSkill !== skillName) return;
+    $("#drawer-badges").innerHTML = `<span class="pill warn">非全局已装技能</span>`;
+    $("#drawer-desc").textContent =
+      "该技能出现在本机近 30 天会话日志中，但当前不在全局 Agent 技能目录内（可能是某个代码仓库下的项目级技能，或已卸载/改名）。";
+    $("#drawer-agents").innerHTML = `<div class="list-meta">当前全局技能目录中未安装「${esc(skillName)}」</div>`;
+    $("#drawer-source").innerHTML = `<div><strong>无全局来源记录</strong><br/><span style="color:var(--muted)">项目级技能由对应仓库维护，暂不纳入全局管理。</span></div>`;
     $("#drawer-md").textContent = `加载失败：${err.message}`;
   }
 }

@@ -18,9 +18,12 @@ html, body {
 }
 
 /* ============================================================
-   5 ARC SPACE THEMES (Authoritative v1 Luminous Gradients)
+   5 ARC SPACE THEMES (Scoped on :root / html so modals & dialogs
+   outside .arc-shell inherit every surface & ink token)
    ============================================================ */
-.arc-shell {
+:root,
+html[data-theme="periwinkle"],
+.arc-shell[data-theme="periwinkle"] {
   /* Space 1 (Default): Arc Periwinkle Mist */
   --frame-grad: radial-gradient(120% 110% at 8% 4%, #d6dcff 0%, #c8d6fc 38%, #dfd5f9 74%, #f4d8df 100%);
   --sidebar-ink: #1e2235;
@@ -35,8 +38,10 @@ html, body {
   --canvas-subtle: #f5f6fb;
   --canvas-hover: #f0f2f9;
   --canvas-border: rgba(24, 28, 46, 0.08);
-  --canvas-border-strong: rgba(24, 28, 46, 0.15);
+  --canvas-border-strong: rgba(24, 28, 46, 0.16);
   --canvas-shadow: 0 12px 36px rgba(32, 41, 78, 0.12), 0 1px 2px rgba(32, 41, 78, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --modal-bg: #ffffff;
+  --modal-backdrop: rgba(15, 19, 36, 0.48);
   --ink: #171923;
   --ink-2: #43495c;
   --muted: #6f778d;
@@ -65,6 +70,7 @@ html, body {
 }
 
 /* Space 2: Warm Sunset Peach */
+html[data-theme="sunset"],
 .arc-shell[data-theme="sunset"] {
   --frame-grad: radial-gradient(125% 115% at 10% 5%, #fbdac7 0%, #f5c9bc 42%, #f4d6d9 78%, #e4d8f5 100%);
   --sidebar-ink: #35201c;
@@ -73,6 +79,8 @@ html, body {
   --accent: #d45b38;
   --accent-soft: rgba(212, 91, 56, 0.12);
   --canvas-shadow: 0 12px 36px rgba(96, 44, 28, 0.12), 0 1px 2px rgba(96, 44, 28, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --modal-bg: #ffffff;
+  --modal-backdrop: rgba(28, 16, 14, 0.48);
   --heat-1: rgba(212, 91, 56, 0.22);
   --heat-2: rgba(212, 91, 56, 0.46);
   --heat-3: rgba(212, 91, 56, 0.72);
@@ -80,6 +88,7 @@ html, body {
 }
 
 /* Space 3: Seafoam Glacier */
+html[data-theme="glacier"],
 .arc-shell[data-theme="glacier"] {
   --frame-grad: radial-gradient(120% 115% at 12% 8%, #c7ece4 0%, #c8e7f4 45%, #dae5fb 85%, #e9e4fa 100%);
   --sidebar-ink: #163033;
@@ -88,6 +97,8 @@ html, body {
   --accent: #0f8a7c;
   --accent-soft: rgba(15, 138, 124, 0.11);
   --canvas-shadow: 0 12px 36px rgba(18, 62, 68, 0.11), 0 1px 2px rgba(18, 62, 68, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --modal-bg: #ffffff;
+  --modal-backdrop: rgba(10, 26, 30, 0.48);
   --heat-1: rgba(15, 138, 124, 0.22);
   --heat-2: rgba(15, 138, 124, 0.45);
   --heat-3: rgba(15, 138, 124, 0.72);
@@ -95,6 +106,7 @@ html, body {
 }
 
 /* Space 4: Midnight Aurora (Arc Dark) */
+html[data-theme="midnight"],
 .arc-shell[data-theme="midnight"] {
   --frame-grad: radial-gradient(125% 115% at 6% 4%, #252b4a 0%, #1a1e35 44%, #1e1930 78%, #151722 100%);
   --sidebar-ink: #eef0fa;
@@ -106,11 +118,13 @@ html, body {
   --sidebar-divider: rgba(255, 255, 255, 0.09);
 
   --canvas-bg: #12141c;
-  --canvas-subtle: #181b25;
-  --canvas-hover: #1e2230;
-  --canvas-border: rgba(255, 255, 255, 0.08);
-  --canvas-border-strong: rgba(255, 255, 255, 0.15);
+  --canvas-subtle: #1a1d28;
+  --canvas-hover: #212535;
+  --canvas-border: rgba(255, 255, 255, 0.09);
+  --canvas-border-strong: rgba(255, 255, 255, 0.17);
   --canvas-shadow: 0 18px 48px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --modal-bg: #161925;
+  --modal-backdrop: rgba(4, 6, 14, 0.68);
   --ink: #f3f4fa;
   --ink-2: #c5cade;
   --muted: #8b93ad;
@@ -136,6 +150,7 @@ html, body {
 }
 
 /* Space 5: Obsidian Ember (Arc Warm Dark) */
+html[data-theme="ember"],
 .arc-shell[data-theme="ember"] {
   --frame-grad: radial-gradient(120% 110% at 8% 6%, #3b2427 0%, #241b24 46%, #181720 85%, #131318 100%);
   --sidebar-ink: #f8efed;
@@ -147,11 +162,13 @@ html, body {
   --sidebar-divider: rgba(255, 255, 255, 0.09);
 
   --canvas-bg: #131318;
-  --canvas-subtle: #1a1920;
-  --canvas-hover: #22212b;
-  --canvas-border: rgba(255, 255, 255, 0.08);
-  --canvas-border-strong: rgba(255, 255, 255, 0.15);
+  --canvas-subtle: #1c1b23;
+  --canvas-hover: #24232e;
+  --canvas-border: rgba(255, 255, 255, 0.09);
+  --canvas-border-strong: rgba(255, 255, 255, 0.17);
   --canvas-shadow: 0 18px 48px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --modal-bg: #18171f;
+  --modal-backdrop: rgba(8, 6, 10, 0.68);
   --ink: #f6f2f2;
   --ink-2: #d2c8c8;
   --muted: #988e92;
@@ -177,17 +194,17 @@ html, body {
 }
 
 /* ============================================================
-   ARC OUTER SHELL & SIDEBAR
+   ARC OUTER SHELL & SIDEBAR (Viewport-locked Desktop App Frame)
    ============================================================ */
 .arc-shell {
   position: relative;
-  min-height: 100vh;
+  height: 100vh;
   background: var(--frame-grad);
   padding: 10px 10px 10px 0;
   display: grid;
   grid-template-columns: 266px minmax(0, 1fr);
   transition: background 0.45s cubic-bezier(0.22, 1, 0.36, 1);
-  overflow-x: hidden;
+  overflow: hidden;
 }
 
 .arc-grain {
@@ -202,20 +219,38 @@ html, body {
 }
 
 .arc-sidebar {
-  position: sticky;
-  top: 0;
-  height: calc(100vh - 20px);
-  overflow-y: auto;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
   z-index: 2;
-  padding: 12px 12px 10px 14px;
+  padding: 12px 12px 8px 14px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   color: var(--sidebar-ink);
   user-select: none;
 }
 
+.arc-sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sidebar-divider) transparent;
+}
+.arc-sidebar-scroll::-webkit-scrollbar { width: 5px; }
+.arc-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: var(--sidebar-divider);
+  border-radius: 999px;
+}
+
 .arc-top {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -447,7 +482,7 @@ html, body {
 .arc-nav-dot[hidden], .arc-nav-num[hidden] { display: none; }
 
 .arc-bottom {
-  margin-top: auto;
+  flex-shrink: 0;
   padding-top: 10px;
   border-top: 1px solid var(--sidebar-divider);
   display: flex;
@@ -511,12 +546,14 @@ html, body {
   border: 1px solid var(--canvas-border);
   display: flex;
   flex-direction: column;
-  min-height: calc(100vh - 20px);
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
   transition: background 0.25s ease, color 0.25s ease;
 }
 
 .canvas-bar {
+  flex-shrink: 0;
   padding: 16px 26px 14px;
   display: flex;
   align-items: center;
@@ -629,6 +666,7 @@ html, body {
 
 /* Subbar & Filter Tabs */
 .canvas-subbar {
+  flex-shrink: 0;
   padding: 10px 26px;
   display: flex;
   align-items: center;
@@ -706,14 +744,31 @@ html, body {
   cursor: pointer;
 }
 
+.view-section {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.view-section[hidden] { display: none; }
+
 .canvas-body {
   padding: 16px 26px 48px;
   display: flex;
   flex-direction: column;
   gap: 16px;
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--canvas-border-strong) transparent;
 }
-.view-section[hidden] { display: none; }
+.canvas-body::-webkit-scrollbar { width: 7px; }
+.canvas-body::-webkit-scrollbar-thumb {
+  background: var(--canvas-border-strong);
+  border-radius: 999px;
+}
 
 /* Whisper & Reload Banners */
 .whisper-strip, .reload-banner {
@@ -1300,13 +1355,13 @@ html, body {
 }
 
 /* ============================================================
-   ARC PEEK CENTERED FROSTED MODAL & COMMAND PALETTE (⌘K)
+   ARC PEEK CENTERED MODAL & COMMAND PALETTE (⌘K)
    ============================================================ */
 .peek-backdrop, .cmd-backdrop {
   position: fixed;
   inset: 0;
   z-index: 45;
-  background: rgba(14, 16, 28, 0.34);
+  background: var(--modal-backdrop);
   backdrop-filter: blur(8px);
   display: none;
   align-items: center;
@@ -1323,11 +1378,11 @@ html, body {
 .peek-card {
   width: min(680px, 95vw);
   max-height: 88vh;
-  background: var(--canvas-bg);
+  background: var(--modal-bg);
   color: var(--ink);
   border-radius: 20px;
   border: 1px solid var(--canvas-border-strong);
-  box-shadow: 0 32px 80px rgba(10, 14, 34, 0.34);
+  box-shadow: 0 32px 84px rgba(10, 14, 34, 0.42), 0 2px 8px rgba(10, 14, 34, 0.12);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1415,11 +1470,11 @@ html, body {
 /* Command Palette */
 .cmd-box {
   width: min(560px, 94vw);
-  background: var(--canvas-bg);
+  background: var(--modal-bg);
   color: var(--ink);
   border-radius: 18px;
   border: 1px solid var(--canvas-border-strong);
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.34);
+  box-shadow: 0 30px 84px rgba(0, 0, 0, 0.42);
   overflow: hidden;
   animation: peekIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -1465,15 +1520,15 @@ html, body {
 dialog.modal {
   border: 1px solid var(--canvas-border-strong);
   border-radius: 18px;
-  background: var(--canvas-bg);
+  background: var(--modal-bg);
   color: var(--ink);
   padding: 22px 24px;
   width: min(500px, 94vw);
   max-width: 95vw;
-  box-shadow: 0 32px 80px rgba(10, 14, 34, 0.36);
+  box-shadow: 0 32px 84px rgba(10, 14, 34, 0.44);
 }
 dialog.modal::backdrop {
-  background: rgba(14, 16, 28, 0.36);
+  background: var(--modal-backdrop);
   backdrop-filter: blur(8px);
 }
 dialog.modal.modal-wide { width: min(650px, 94vw); }
@@ -1866,9 +1921,9 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
 }
 
 @media (max-width: 960px) {
-  .arc-shell { grid-template-columns: 1fr; padding: 8px; }
-  .arc-sidebar { position: static; height: auto; }
-  .arc-canvas { min-height: auto; }
+  .arc-shell { grid-template-columns: 1fr; padding: 8px; height: auto; min-height: 100vh; overflow: visible; }
+  .arc-sidebar, .arc-sidebar-scroll { height: auto; overflow: visible; }
+  .arc-canvas, .view-section, .canvas-body { height: auto; min-height: auto; overflow: visible; }
   .arc-row { grid-template-columns: 18px 32px minmax(0, 1fr) auto; }
   .agent-dots-row { display: none; }
   .heatmap-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }

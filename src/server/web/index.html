@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="periwinkle">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -25,91 +25,93 @@
         </div>
       </div>
 
-      <button type="button" class="arc-cmd-btn" id="open-cmd">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <span>搜索技能或命令...</span>
-        <span class="arc-kbd">⌘K</span>
-      </button>
+      <div class="arc-sidebar-scroll">
+        <button type="button" class="arc-cmd-btn" id="open-cmd">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <span>搜索技能或命令...</span>
+          <span class="arc-kbd">⌘K</span>
+        </button>
 
-      <!-- 2x2 Frosted Agent Space Tiles -->
-      <div class="fav-grid" id="fav-agents">
-        <button type="button" class="fav-tile active" data-agent="all" data-space-theme="periwinkle">
-          <div class="fav-top">
-            <span class="fav-orb" style="background:linear-gradient(135deg,#5b6ef5,#936df7)">✦</span>
-            <span class="fav-cnt" id="side-agent-all">0</span>
-          </div>
-          <span class="fav-name">全部空间</span>
+        <!-- 2x2 Frosted Agent Space Tiles (all light luminous spaces; dark themes remain opt-in below) -->
+        <div class="fav-grid" id="fav-agents">
+          <button type="button" class="fav-tile active" data-agent="all" data-space-theme="periwinkle">
+            <div class="fav-top">
+              <span class="fav-orb" style="background:linear-gradient(135deg,#5b6ef5,#936df7)">✦</span>
+              <span class="fav-cnt" id="side-agent-all">0</span>
+            </div>
+            <span class="fav-name">全部空间</span>
+          </button>
+          <button type="button" class="fav-tile" data-agent="claude" data-space-theme="sunset">
+            <div class="fav-top">
+              <span class="fav-orb" style="background:linear-gradient(135deg,#e07855,#c85334)">C</span>
+              <span class="fav-cnt" id="side-agent-claude">0</span>
+            </div>
+            <span class="fav-name">Claude Code</span>
+          </button>
+          <button type="button" class="fav-tile" data-agent="codex" data-space-theme="glacier">
+            <div class="fav-top">
+              <span class="fav-orb" style="background:linear-gradient(135deg,#10a37f,#0d8066)">X</span>
+              <span class="fav-cnt" id="side-agent-codex">0</span>
+            </div>
+            <span class="fav-name">Codex</span>
+          </button>
+          <button type="button" class="fav-tile" data-agent="agents" data-space-theme="periwinkle">
+            <div class="fav-top">
+              <span class="fav-orb" style="background:linear-gradient(135deg,#4f64e8,#313c8f)">A</span>
+              <span class="fav-cnt" id="side-agent-agents">0</span>
+            </div>
+            <span class="fav-name">Antigravity</span>
+          </button>
+        </div>
+
+        <!-- Subtle secondary Gemini CLI filter (keeps 2x2 symmetry intact) -->
+        <button type="button" class="gemini-sub-btn" id="btn-agent-gemini" data-agent="gemini">
+          <span class="gemini-dot"></span>
+          <span style="flex:1;text-align:left">Gemini CLI</span>
+          <span class="fav-cnt" id="side-agent-gemini">0</span>
         </button>
-        <button type="button" class="fav-tile" data-agent="claude" data-space-theme="sunset">
-          <div class="fav-top">
-            <span class="fav-orb" style="background:linear-gradient(135deg,#e07855,#c85334)">C</span>
-            <span class="fav-cnt" id="side-agent-claude">0</span>
-          </div>
-          <span class="fav-name">Claude Code</span>
-        </button>
-        <button type="button" class="fav-tile" data-agent="codex" data-space-theme="glacier">
-          <div class="fav-top">
-            <span class="fav-orb" style="background:linear-gradient(135deg,#10a37f,#0d8066)">X</span>
-            <span class="fav-cnt" id="side-agent-codex">0</span>
-          </div>
-          <span class="fav-name">Codex</span>
-        </button>
-        <button type="button" class="fav-tile" data-agent="agents" data-space-theme="midnight">
-          <div class="fav-top">
-            <span class="fav-orb" style="background:linear-gradient(135deg,#4f64e8,#313c8f)">A</span>
-            <span class="fav-cnt" id="side-agent-agents">0</span>
-          </div>
-          <span class="fav-name">Antigravity</span>
-        </button>
+
+        <div class="arc-divider"></div>
+
+        <div class="arc-section-head"><span>空间视图</span></div>
+        <nav class="arc-nav-list" id="nav-views">
+          <button type="button" class="arc-nav-item active" data-view="skills">
+            <span class="arc-nav-icon">◫</span>
+            <span class="arc-nav-label">技能库</span>
+            <span class="arc-nav-num" id="nav-count-skills">0</span>
+          </button>
+          <button type="button" class="arc-nav-item" data-view="stashed">
+            <span class="arc-nav-icon">◧</span>
+            <span class="arc-nav-label">暂存柜 (Stash)</span>
+            <span class="arc-nav-num warn" id="nav-count-stashed" hidden>0</span>
+          </button>
+          <button type="button" class="arc-nav-item" data-view="heatmap">
+            <span class="arc-nav-icon">▦</span>
+            <span class="arc-nav-label">调用热力 (30天)</span>
+            <span class="arc-nav-num accent" id="nav-count-heatmap" hidden>0</span>
+          </button>
+          <button type="button" class="arc-nav-item" data-view="updates">
+            <span class="arc-nav-icon">↑</span>
+            <span class="arc-nav-label">更新与回滚</span>
+            <span class="arc-nav-dot" id="nav-dot-updates" hidden></span>
+            <span class="arc-nav-num accent" id="nav-count-updates" hidden>0</span>
+          </button>
+          <button type="button" class="arc-nav-item" data-view="doctor">
+            <span class="arc-nav-icon">◎</span>
+            <span class="arc-nav-label">健康体检</span>
+            <span class="arc-nav-num warn" id="nav-count-defects" hidden>0</span>
+          </button>
+          <button type="button" class="arc-nav-item" data-view="install">
+            <span class="arc-nav-icon">＋</span>
+            <span class="arc-nav-label">精准安装 (预检)</span>
+          </button>
+        </nav>
+
+        <div class="arc-divider"></div>
+
+        <div class="arc-section-head"><span>仓库套件</span></div>
+        <div class="arc-nav-list" id="sidebar-suites"></div>
       </div>
-
-      <!-- Subtle secondary Gemini CLI filter (keeps 2x2 symmetry intact) -->
-      <button type="button" class="gemini-sub-btn" id="btn-agent-gemini" data-agent="gemini">
-        <span class="gemini-dot"></span>
-        <span style="flex:1;text-align:left">Gemini CLI</span>
-        <span class="fav-cnt" id="side-agent-gemini">0</span>
-      </button>
-
-      <div class="arc-divider"></div>
-
-      <div class="arc-section-head"><span>空间视图</span></div>
-      <nav class="arc-nav-list" id="nav-views">
-        <button type="button" class="arc-nav-item active" data-view="skills">
-          <span class="arc-nav-icon">◫</span>
-          <span class="arc-nav-label">技能库</span>
-          <span class="arc-nav-num" id="nav-count-skills">0</span>
-        </button>
-        <button type="button" class="arc-nav-item" data-view="stashed">
-          <span class="arc-nav-icon">◧</span>
-          <span class="arc-nav-label">暂存柜 (Stash)</span>
-          <span class="arc-nav-num warn" id="nav-count-stashed" hidden>0</span>
-        </button>
-        <button type="button" class="arc-nav-item" data-view="heatmap">
-          <span class="arc-nav-icon">▦</span>
-          <span class="arc-nav-label">调用热力 (30天)</span>
-          <span class="arc-nav-num accent" id="nav-count-heatmap" hidden>0</span>
-        </button>
-        <button type="button" class="arc-nav-item" data-view="updates">
-          <span class="arc-nav-icon">↑</span>
-          <span class="arc-nav-label">更新与回滚</span>
-          <span class="arc-nav-dot" id="nav-dot-updates" hidden></span>
-          <span class="arc-nav-num accent" id="nav-count-updates" hidden>0</span>
-        </button>
-        <button type="button" class="arc-nav-item" data-view="doctor">
-          <span class="arc-nav-icon">◎</span>
-          <span class="arc-nav-label">健康体检</span>
-          <span class="arc-nav-num warn" id="nav-count-defects" hidden>0</span>
-        </button>
-        <button type="button" class="arc-nav-item" data-view="install">
-          <span class="arc-nav-icon">＋</span>
-          <span class="arc-nav-label">精准安装 (预检)</span>
-        </button>
-      </nav>
-
-      <div class="arc-divider"></div>
-
-      <div class="arc-section-head"><span>仓库套件</span></div>
-      <div class="arc-nav-list" id="sidebar-suites"></div>
 
       <!-- 5 Luminous Arc Space Theme Swatches + Film Grain Toggle -->
       <div class="arc-bottom">
