@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentId, UpdateChannel } from "../types.js";
 import { previewSkillUpdate } from "../core/diff-preview.js";
 import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
+import { fixSafeLintDefect } from "../core/doctor.js";
 import { computeSkillContentHash } from "../core/hash.js";
 import type { RuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
@@ -302,6 +303,26 @@ export async function startWebServer(
         const skill = reqUrl.searchParams.get("skill")?.trim() || undefined;
         const snapshots = listSnapshots(paths, skill);
         sendJson(res, 200, { ok: true, snapshots });
+        return;
+      }
+
+      if (pathname === "/api/doctor-fix" && method === "POST") {
+        const body = await readJsonBody(req);
+        const name = String(body.name ?? "").trim();
+        const kind = body.kind === "utf8-bom" || body.kind === "skill-md-casing" ? body.kind : null;
+        if (!name || !kind) {
+          sendJson(res, 400, { ok: false, error: "仅支持自动修复 utf8-bom 与 skill-md-casing。" });
+          return;
+        }
+        const report = scanWorkspace(paths);
+        const sk = report.skills.find((s) => s.name === name);
+        if (!sk) {
+          sendJson(res, 404, { ok: false, error: `找不到技能：${name}` });
+          return;
+        }
+        const dirs = sk.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p));
+        const resFix = fixSafeLintDefect(dirs, kind);
+        sendJson(res, 200, { ok: true, ...resFix, report: scanWorkspace(paths) });
         return;
       }
 

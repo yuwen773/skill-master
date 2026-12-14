@@ -48,6 +48,9 @@ export interface SkillInstance {
   linkTarget?: string;
   isBrokenLink: boolean;
   hasSkillMd: boolean;
+  hasScripts: boolean;
+  scriptFiles: string[];
+  lineCount: number;
   contentHash: string;
   frontmatter: FrontmatterData;
   descriptionLength: number;
@@ -94,7 +97,18 @@ export interface RuntimeDefect {
     | "missing-host-cli"
     | "repo-specific-in-global"
     | "hardcoded-version-link"
-    | "divergent-copy";
+    | "divergent-copy"
+    | "codex-ignores-safety-gate"
+    | "host-extension-leak"
+    | "gemini-nested-skill"
+    | "utf8-bom"
+    | "skill-md-casing"
+    | "yaml-unquoted-colon"
+    | "frontmatter-underscore-key"
+    | "description-truncation"
+    | "skill-body-bloated"
+    | "missing-trigger-guidance";
+  category?: "runtime" | "portability" | "silent-failure" | "routing";
   detail: string;
   suggestion: string;
 }
@@ -105,6 +119,9 @@ export interface UnifiedSkill {
   owner: OwnerCategory;
   source: SourceInfo;
   visibility: "auto" | "slash-only";
+  hasScripts: boolean;
+  scriptFiles: string[];
+  lineCount: number;
   activeAgents: AgentId[];
   stashedAgents: AgentId[];
   instances: SkillInstance[];

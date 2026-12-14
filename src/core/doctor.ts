@@ -54,6 +54,7 @@ export function probeInstanceDefects(
       agent: inst.agent,
       severity: "HIGH",
       kind: "broken-link",
+      category: "runtime",
       detail: `Broken link at ${inst.path} -> ${inst.linkTarget ?? "(unknown)"}`,
       suggestion: "Remove broken link or relink to valid source.",
     });
@@ -66,6 +67,7 @@ export function probeInstanceDefects(
       agent: inst.agent,
       severity: "HIGH",
       kind: "missing-skill-md",
+      category: "runtime",
       detail: `Directory ${inst.path} has no SKILL.md`,
       suggestion: "Check if this is an incomplete install or stale folder.",
     });
@@ -79,16 +81,251 @@ export function probeInstanceDefects(
       agent: inst.agent,
       severity: "LOW",
       kind: "hardcoded-version-link",
+      category: "runtime",
       detail: `Link target embeds app version path: ${inst.linkTarget}`,
       suggestion: "Monitor after host app upgrades in case the versioned path breaks.",
     });
   }
 
+  const mdPath = path.join(inst.realPath, "SKILL.md");
+  let rawBuf: Buffer;
   let mdText = "";
   try {
-    mdText = fs.readFileSync(path.join(inst.realPath, "SKILL.md"), "utf8");
+    rawBuf = fs.readFileSync(mdPath);
+    mdText = rawBuf.toString("utf8");
   } catch {
     return defects;
+  }
+
+  // === Doctor v2: Six Silent Failures (BOM, casing, YAML colon, underscore keys) ===
+  // 1. UTF-8 BOM check (breaks strict YAML parsers like Codex)
+  if (rawBuf.length >= 3 && rawBuf[0] === 0xef && rawBuf[1] === 0xbb && rawBuf[2] === 0xbf) {
+    defects.push({
+      skill: inst.name,
+      agent: inst.agent,
+      severity: inst.agent === "codex" || inst.agent === "agents" ? "HIGH" : "MEDIUM",
+      kind: "utf8-bom",
+      category: "silent-failure",
+      detail: "SKILL.md starts with a UTF-8 BOM (EF BB BF); strict YAML loaders (e.g. Codex) may silently skip this skill.",
+      suggestion: "Re-save SKILL.md as UTF-8 without BOM.",
+    });
+  }
+
+  // 2. Exact filename casing check on disk (Windows hides skill.md vs SKILL.md)
+  try {
+    const dirEntries = fs.readdirSync(inst.realPath);
+    const wrongCase = dirEntries.find((e) => /^skill\.md$/i.test(e) && e !== "SKILL.md");
+    if (wrongCase) {
+      defects.push({
+        skill: inst.name,
+        agent: inst.agent,
+        severity: "MEDIUM",
+        kind: "skill-md-casing",
+        category: "silent-failure",
+        detail: `Filename on disk is "${wrongCase}" instead of uppercase "SKILL.md"; case-sensitive loaders will silently ignore it.`,
+        suggestion: `Rename "${wrongCase}" to "SKILL.md".`,
+      });
+    }
+  } catch {
+    // ignore unreadable directory listing
+  }
+
+  // 3. Unquoted colon inside single-line YAML frontmatter value (causes strict YAML parse errors)
+  const fmMatch = mdText.replace(/^\uFEFF/, "").match(/^\s*---\r?\n([\s\S]*?)\r?\n---/);
+  if (fmMatch) {
+    const fmLines = fmMatch[1].split(/\r?\n/);
+    for (const line of fmLines) {
+      const m = line.match(/^([A-Za-z0-9_-]+):\s+(.+)$/);
+      if (!m) continue;
+      const key = m[1];
+      const val = m[2].trim();
+      if (
+        !val ||
+        val.startsWith('"') ||
+        val.startsWith("'") ||
+        val.startsWith("[") ||
+        val.startsWith("{") ||
+        ["|", ">", "|-", ">-"].includes(val)
+      ) {
+        continue;
+      }
+      if (/:\s/.test(val)) {
+        defects.push({
+          skill: inst.name,
+          agent: inst.agent,
+          severity: "MEDIUM",
+          kind: "yaml-unquoted-colon",
+          category: "silent-failure",
+          detail: `YAML frontmatter field "${key}" contains an unquoted colon (": "), which strict YAML parsers (e.g. Codex) reject silently.`,
+          suggestion: `Wrap the "${key}" value in quotes or use a YAML block scalar ("|" or ">").`,
+        });
+        break;
+      }
+    }
+  }
+
+  // 4. Underscore frontmatter keys instead of standard hyphenated keys
+  const UNDERSCORE_KEY_MAP: Record<string, string> = {
+    allowed_tools: "allowed-tools",
+    disable_model_invocation: "disable-model-invocation",
+    user_invocable: "user-invocable",
+    argument_hint: "argument-hint",
+  };
+  for (const [badKey, goodKey] of Object.entries(UNDERSCORE_KEY_MAP)) {
+    if (badKey in inst.frontmatter.raw) {
+      defects.push({
+        skill: inst.name,
+        agent: inst.agent,
+        severity: "MEDIUM",
+        kind: "frontmatter-underscore-key",
+        category: "silent-failure",
+        detail: `Frontmatter uses "${badKey}" (underscore) instead of "${goodKey}" (hyphen); hosts silently ignore the misspelled key.`,
+        suggestion: `Rename "${badKey}" to "${goodKey}" in SKILL.md frontmatter.`,
+      });
+    }
+  }
+
+  // === Doctor v2: Cross-Host Portability & Safety Gates ===
+  // 5. Codex ignores disable-model-invocation and paths scope restrictions
+  const hasPathsScope = Boolean(inst.frontmatter.raw["paths"]);
+  if (inst.frontmatter.disableModelInvocation || hasPathsScope) {
+    if (inst.agent === "codex") {
+      defects.push({
+        skill: inst.name,
+        agent: inst.agent,
+        severity: "HIGH",
+        kind: "codex-ignores-safety-gate",
+        category: "portability",
+        detail: `Declares ${inst.frontmatter.disableModelInvocation ? "disable-model-invocation: true" : "paths scope"}, which Codex ignores — this skill may auto-trigger unexpectedly.`,
+        suggestion: "Stash this skill from Codex or add explicit human-approval guards inside SKILL.md.",
+      });
+    } else if (inst.agent === "agents" && inst.hasScripts) {
+      defects.push({
+        skill: inst.name,
+        agent: inst.agent,
+        severity: "MEDIUM",
+        kind: "codex-ignores-safety-gate",
+        category: "portability",
+        detail: "Executable skill in shared .agents/skills/ relies on disable-model-invocation/paths; note Codex also scans .agents/skills/ and ignores that guard.",
+        suggestion: "Verify whether Codex should load this scripted skill, or keep it scoped only to Claude Code.",
+      });
+    }
+  }
+
+  // 6. Host-specific extension fields or env vars leaking into incompatible hosts
+  const CLAUDE_ONLY_KEYS = ["context", "shell", "hooks", "agent", "argument-hint"];
+  if (inst.agent === "codex" || inst.agent === "gemini") {
+    const leaked = CLAUDE_ONLY_KEYS.filter((k) => k in inst.frontmatter.raw);
+    if (leaked.length > 0) {
+      defects.push({
+        skill: inst.name,
+        agent: inst.agent,
+        severity: "MEDIUM",
+        kind: "host-extension-leak",
+        category: "portability",
+        detail: `Uses Claude-specific frontmatter field(s) [${leaked.join(", ")}] inside ${inst.agent}, where they are unsupported or ignored.`,
+        suggestion: "Remove host-specific extensions for cross-agent portability or keep this copy Claude-only.",
+      });
+    }
+    if (/\$\{?CLAUDE_SKILL_DIR\}?/.test(mdText)) {
+      defects.push({
+        skill: inst.name,
+        agent: inst.agent,
+        severity: "MEDIUM",
+        kind: "host-extension-leak",
+        category: "portability",
+        detail: `SKILL.md references $CLAUDE_SKILL_DIR inside ${inst.agent}, which is only populated by Claude Code.`,
+        suggestion: "Use relative paths or guard $CLAUDE_SKILL_DIR with a fallback path.",
+      });
+    }
+  }
+  if ((inst.agent === "claude" || inst.agent === "gemini") && /\$AGENTS_SKILLS_ROOT|%AGENTS_SKILLS_ROOT%/.test(mdText)) {
+    defects.push({
+      skill: inst.name,
+      agent: inst.agent,
+      severity: "MEDIUM",
+      kind: "host-extension-leak",
+      category: "portability",
+      detail: `SKILL.md references Codex-specific $AGENTS_SKILLS_ROOT inside ${inst.agent}, where scripts may fail.`,
+      suggestion: "Replace $AGENTS_SKILLS_ROOT with a relative path or host-agnostic script lookup.",
+    });
+  }
+
+  // 7. Gemini CLI single-level depth limit (nested SKILL.md files silently disappear)
+  if (inst.agent === "gemini") {
+    const allFiles = walkSkillFiles(inst.realPath, { includeNoise: false });
+    const nestedSkillMds = Array.from(allFiles.keys()).filter(
+      (rel) =>
+        rel.toLowerCase().endsWith("/skill.md") &&
+        !/^(?:references|examples|fixtures|tests?|templates)\//i.test(rel)
+    );
+    if (nestedSkillMds.length > 0) {
+      defects.push({
+        skill: inst.name,
+        agent: inst.agent,
+        severity: "MEDIUM",
+        kind: "gemini-nested-skill",
+        category: "portability",
+        detail: `Contains nested SKILL.md file(s) (${nestedSkillMds.slice(0, 2).join(", ")}); Gemini CLI only scans depth 1 so nested skills silently vanish.`,
+        suggestion: "Flatten nested skills directly under ~/.gemini/config/skills/<skill-name>/.",
+      });
+    }
+  }
+
+  // === Doctor v2: Routing Reliability & Context Budget ===
+  const desc = inst.frontmatter.description ?? "";
+  const whenToUse = inst.frontmatter.raw["when_to_use"] ?? "";
+  const combinedTriggerLen = desc.length + whenToUse.length;
+  if (combinedTriggerLen > 1536) {
+    defects.push({
+      skill: inst.name,
+      agent: inst.agent,
+      severity: "MEDIUM",
+      kind: "description-truncation",
+      category: "routing",
+      detail: `description + when_to_use is ${combinedTriggerLen} chars (> 1,536 Claude Code truncation limit); trailing trigger cues will be silently cut off.`,
+      suggestion: "Shorten frontmatter description under 1,024 chars and move detail into SKILL.md body.",
+    });
+  } else if (desc.length > 1024) {
+    defects.push({
+      skill: inst.name,
+      agent: inst.agent,
+      severity: "LOW",
+      kind: "description-truncation",
+      category: "routing",
+      detail: `description is ${desc.length} chars (> 1,024 agentskills.io spec limit), increasing startup index token overhead.`,
+      suggestion: "Trim frontmatter description to concise 'what + when to use' (<= 1,024 chars).",
+    });
+  }
+
+  if (inst.lineCount > 500) {
+    defects.push({
+      skill: inst.name,
+      agent: inst.agent,
+      severity: "LOW",
+      kind: "skill-body-bloated",
+      category: "routing",
+      detail: `SKILL.md has ${inst.lineCount} lines (> 500-line guideline); oversized docs dilute attention and hurt pass rate.`,
+      suggestion: "Split bulky reference tables into references/ and keep SKILL.md focused (<= 500 lines).",
+    });
+  }
+
+  if (!inst.frontmatter.disableModelInvocation && desc.trim().length > 0) {
+    const hasTriggerCue =
+      /(?:\b(?:when|whenever|use\s+(?:when|for|this|to|it)|trigger(?:ed|s)?|if\s+the\s+user|invoke|asks?\s+(?:to|for|about)|before|after|whenever)\b|当用户|触发|适用于|使用场景|何时使用|需要.{0,12}时|用于.{0,12}场景|每当|要求.{0,12}时)/i.test(
+        `${desc} ${whenToUse}`
+      );
+    if (!hasTriggerCue) {
+      defects.push({
+        skill: inst.name,
+        agent: inst.agent,
+        severity: "LOW",
+        kind: "missing-trigger-guidance",
+        category: "routing",
+        detail: "Auto-discoverable description explains 'what' without clear 'when to use / trigger' cues, increasing missed-trigger rate.",
+        suggestion: "Add an explicit 'Use when ...' or '当用户……时触发' clause to frontmatter description.",
+      });
+    }
   }
 
   // High-precision script invocation path probe (only actual shell/python invocations)
@@ -111,6 +348,7 @@ export function probeInstanceDefects(
           agent: inst.agent,
           severity: "HIGH",
           kind: "missing-hardcoded-path",
+          category: "runtime",
           detail: `SKILL.md invokes missing path "${ref}" (${hint})`,
           suggestion: `Update SKILL.md to point to the valid local script path.`,
         });
@@ -126,24 +364,25 @@ export function probeInstanceDefects(
       agent: inst.agent,
       severity: hostRule.severity,
       kind: "missing-host-cli",
+      category: "runtime",
       detail: `Required ${hostRule.label} not found in PATH`,
       suggestion:
         hostRule.severity === "HIGH"
-          ? `If you uninstalled ${hostRule.bin}, disable or archive this orphan skill.`
+          ? `If you uninstalled ${hostRule.bin}, stash or archive this orphan skill.`
           : `Install ${hostRule.label} if you need full functionality.`,
     });
   }
 
   // Single-repo skill leaked into global agent dir
-  const desc = inst.frontmatter.description ?? "";
   if (/\b(?:in the [A-Z][A-Za-z0-9_-]+ .*repo|this repository only)\b/i.test(desc)) {
     defects.push({
       skill: inst.name,
       agent: inst.agent,
       severity: "MEDIUM",
       kind: "repo-specific-in-global",
+      category: "runtime",
       detail: `Description scopes to a single repository but is installed globally (${inst.agent}).`,
-      suggestion: "Move into that project's own .claude/skills/ or disable globally.",
+      suggestion: "Move into that project's own .claude/skills/ or stash globally.",
     });
   }
 
@@ -267,5 +506,50 @@ export function classifyCrossAgentDiff(
     changedFiles,
     noiseFilesCount,
     summary,
+  };
+}
+
+/**
+ * Applies strictly lossless, deterministic fixes for safe silent-failure defects:
+ * - "utf8-bom": strips the 3-byte UTF-8 BOM (EF BB BF) from SKILL.md
+ * - "skill-md-casing": renames mis-cased skill.md -> SKILL.md (two-step safe on Windows)
+ */
+export function fixSafeLintDefect(
+  realPaths: string[],
+  kind: "utf8-bom" | "skill-md-casing"
+): { fixedCount: number; message: string } {
+  const uniqueDirs = Array.from(new Set(realPaths.filter((p) => Boolean(p) && fs.existsSync(p))));
+  let fixedCount = 0;
+
+  for (const dir of uniqueDirs) {
+    if (kind === "utf8-bom") {
+      const mdPath = path.join(dir, "SKILL.md");
+      if (!fs.existsSync(mdPath)) continue;
+      const buf = fs.readFileSync(mdPath);
+      if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+        fs.writeFileSync(mdPath, buf.subarray(3));
+        fixedCount++;
+      }
+    } else if (kind === "skill-md-casing") {
+      const entries = fs.readdirSync(dir);
+      const wrong = entries.find((e) => /^skill\.md$/i.test(e) && e !== "SKILL.md");
+      if (!wrong) continue;
+      const oldPath = path.join(dir, wrong);
+      const tmpPath = path.join(dir, `.__sm_tmp_${Date.now()}_SKILL.md`);
+      const targetPath = path.join(dir, "SKILL.md");
+      fs.renameSync(oldPath, tmpPath);
+      fs.renameSync(tmpPath, targetPath);
+      fixedCount++;
+    }
+  }
+
+  return {
+    fixedCount,
+    message:
+      fixedCount > 0
+        ? kind === "utf8-bom"
+          ? `已无损移除 ${fixedCount} 份 SKILL.md 的 UTF-8 BOM 头`
+          : `已将 ${fixedCount} 处文件名规范为大写 SKILL.md`
+        : "未发现需要修复的文件（可能已修复）。",
   };
 }

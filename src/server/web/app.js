@@ -57,6 +57,7 @@ const state = {
   snapshots: [],
   view: "skills",
   filter: "all",
+  doctorCategory: "all",
   agent: "all",
   sort: "active-first",
   groupMode: "suite",
@@ -283,9 +284,13 @@ function renderSingleSkillRow(sk) {
       ? `<span class="pill update-ready">有新版</span>`
       : "";
 
+  const capBadge = sk.hasScripts
+    ? `<span class="pill warn" title="包含 ${sk.scriptFiles.length} 个可执行脚本，运行时继承宿主终端权限">含脚本 · ${sk.scriptFiles.length}</span>`
+    : `<span class="pill" title="纯 Markdown 文档规范，不含可执行脚本">纯文档</span>`;
+
   const defectBadge =
     sk.defects.length > 0
-      ? `<span class="pill ${sk.defects[0].severity === "HIGH" ? "danger" : "warn"}">有体检提示</span>`
+      ? `<span class="pill ${sk.defects.some((d) => d.severity === "HIGH") ? "danger" : "warn"}">体检 ${sk.defects.length}</span>`
       : "";
 
   const toolPills = [
@@ -307,6 +312,7 @@ function renderSingleSkillRow(sk) {
         <div class="skill-title-line">
           <span class="skill-title">${esc(sk.name)}</span>
           ${triggerBadge}
+          ${capBadge}
           ${updBadge}
           ${defectBadge}
         </div>
@@ -698,28 +704,69 @@ function renderSnapshotsSection() {
     .join("");
 }
 
+const DOCTOR_CAT_LABELS = {
+  runtime: "运行时",
+  portability: "跨宿主兼容",
+  "silent-failure": "静默失败",
+  routing: "路由与篇幅",
+};
+
 function renderDoctorView() {
-  const defs = state.report.defects;
+  const allDefs = state.report.defects;
+  const sevRank = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+  const sortedAll = [...allDefs].sort(
+    (a, b) => sevRank[a.severity] - sevRank[b.severity] || a.skill.localeCompare(b.skill)
+  );
+
+  // Update category chip counts
+  const catCounts = {
+    all: sortedAll.length,
+    runtime: sortedAll.filter((d) => (d.category ?? "runtime") === "runtime").length,
+    portability: sortedAll.filter((d) => d.category === "portability").length,
+    "silent-failure": sortedAll.filter((d) => d.category === "silent-failure").length,
+    routing: sortedAll.filter((d) => d.category === "routing").length,
+  };
+  document.querySelectorAll("#doctor-category-filters .seg-btn").forEach((btn) => {
+    const cat = btn.dataset.docCat;
+    const baseLabel = cat === "all" ? "全部" : DOCTOR_CAT_LABELS[cat] ?? cat;
+    const n = catCounts[cat] ?? 0;
+    btn.textContent = n > 0 ? `${baseLabel} (${n})` : baseLabel;
+  });
+
+  const defs =
+    state.doctorCategory === "all"
+      ? sortedAll
+      : sortedAll.filter((d) => (d.category ?? "runtime") === state.doctorCategory);
+
   const defsEl = $("#defects-list");
   if (defs.length === 0) {
-    defsEl.innerHTML = `<div class="item-card"><div class="item-card-body"><div class="item-card-title">✅ 全部技能运行健康</div><p class="item-card-sub">所有已开启技能的路径、快捷链接和配套工具都正常。</p></div></div>`;
+    defsEl.innerHTML = `<div class="item-card"><div class="item-card-body"><div class="item-card-title">✅ 当前分类无体检异常</div><p class="item-card-sub">已启用的技能在该维度下全部表现健康。</p></div></div>`;
   } else {
     defsEl.innerHTML = defs
       .map((d) => {
-        const sevLabel = d.severity === "HIGH" ? "高优先级" : d.severity === "MEDIUM" ? "中度提示" : "轻微提醒";
-        const sevCls = d.severity === "HIGH" ? "pill danger" : "pill warn";
+        const sevLabel = d.severity === "HIGH" ? "高风险" : d.severity === "MEDIUM" ? "中度提示" : "轻量建议";
+        const sevCls = d.severity === "HIGH" ? "pill danger" : d.severity === "MEDIUM" ? "pill warn" : "pill";
+        const catLabel = DOCTOR_CAT_LABELS[d.category ?? "runtime"] ?? "运行时";
+        const fixBtn =
+          d.kind === "utf8-bom" || d.kind === "skill-md-casing"
+            ? `<button class="btn btn-primary btn-sm" data-doctor-fix="${esc(d.skill)}" data-fix-kind="${esc(d.kind)}">一键修复</button>`
+            : "";
         return `
           <div class="item-card">
             <div class="item-card-body">
               <div class="item-card-title">
                 <span class="${sevCls}">${sevLabel}</span>
-                <span>${esc(d.skill)}</span>
+                <span class="pill">${esc(catLabel)}</span>
+                <span style="font-family:var(--font-mono)">${esc(d.skill)}</span>
                 <span class="pill">${esc(AGENT_LABELS[d.agent] ?? d.agent)}</span>
               </div>
               <p class="item-card-sub">${esc(d.detail)}</p>
               <p class="item-card-tip">建议处理：${esc(d.suggestion)}</p>
             </div>
-            <button class="btn btn-secondary btn-sm" data-open-drawer="${esc(d.skill)}">查看详情</button>
+            <div style="display:flex;gap:6px;flex-shrink:0">
+              ${fixBtn}
+              <button class="btn btn-secondary btn-sm" data-open-drawer="${esc(d.skill)}">查看详情</button>
+            </div>
           </div>
         `;
       })
@@ -770,6 +817,10 @@ async function openDrawer(skillName) {
       <span class="pill ${sk.visibility === "slash-only" ? "trigger-manual" : "trigger-auto"}" title="${sk.visibility === "slash-only" ? "disable-model-invocation: true，仅手动 /命令触发" : "允许模型自动发现并调用"}">
         ${sk.visibility === "slash-only" ? "/slash 手动触发" : "auto 自动触发"}
       </span>
+      <span class="pill ${sk.hasScripts ? "warn" : ""}">
+        ${sk.hasScripts ? `含可执行脚本 (${sk.scriptFiles.length})` : "纯文档 SOP"}
+      </span>
+      ${sk.lineCount ? `<span class="pill">${sk.lineCount} 行</span>` : ""}
       <span class="pill">${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</span>
     `;
     $("#drawer-desc").textContent = sk.description || "该技能未填写简介，可阅读下方原文了解用途。";
@@ -816,6 +867,17 @@ async function openDrawer(skillName) {
           <button class="btn btn-secondary btn-sm" data-bind="${esc(sk.name)}" data-repo="" data-subpath="">手动填写</button>
         </div>
       `;
+    }
+
+    // Executable scripts block
+    const scriptsBlock = $("#drawer-scripts-block");
+    if (sk.hasScripts && sk.scriptFiles?.length > 0) {
+      scriptsBlock.hidden = false;
+      $("#drawer-scripts").innerHTML = sk.scriptFiles
+        .map((f) => `<span class="pill" style="font-family:var(--font-mono)">${esc(f)}</span>`)
+        .join("");
+    } else {
+      scriptsBlock.hidden = true;
     }
 
     // Defects block
@@ -1655,6 +1717,15 @@ document.querySelectorAll(".agent-nav").forEach((btn) => {
   });
 });
 
+$("#doctor-category-filters").addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn) return;
+  document.querySelectorAll("#doctor-category-filters .seg-btn").forEach((b) => b.classList.remove("active"));
+  btn.classList.add("active");
+  state.doctorCategory = btn.dataset.docCat;
+  renderDoctorView();
+});
+
 $("#status-filters").addEventListener("click", (e) => {
   const btn = e.target.closest(".seg-btn");
   if (!btn) return;
@@ -1727,6 +1798,25 @@ document.addEventListener("click", (e) => {
   const drawerTrigger = e.target.closest("[data-open-drawer]");
   if (drawerTrigger) {
     openDrawer(drawerTrigger.dataset.openDrawer);
+    return;
+  }
+
+  const docFix = e.target.closest("[data-doctor-fix]");
+  if (docFix) {
+    e.stopPropagation();
+    const skill = docFix.dataset.doctorFix;
+    const kind = docFix.dataset.fixKind;
+    api("/api/doctor-fix", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: skill, kind }),
+    })
+      .then((data) => {
+        state.report = data.report;
+        renderAll();
+        showToast(data.message || `已修复「${skill}」`);
+      })
+      .catch((err) => showToast(`修复失败：${err.message}`));
     return;
   }
 

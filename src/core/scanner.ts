@@ -8,9 +8,10 @@ import type {
   SkillInstance,
   UnifiedSkill,
 } from "../types.js";
+import { isExecutableScriptPath } from "./diff-preview.js";
 import { classifyCrossAgentDiff, probeInstanceDefects } from "./doctor.js";
 import { parseFrontmatter } from "./frontmatter.js";
-import { computeSkillContentHash } from "./hash.js";
+import { computeSkillContentHash, walkSkillFiles } from "./hash.js";
 import { ALL_AGENTS, type RuntimePaths } from "./paths.js";
 import { loadSourceIndexes, resolveOwnerAndSource } from "./sources.js";
 import { readStashManifest } from "./stash.js";
@@ -58,6 +59,8 @@ function inspectSkillDir(
   let hasSkillMd = false;
   let mdText = "";
   let mtimeMs = 0;
+  let lineCount = 0;
+  let scriptFiles: string[] = [];
   if (realPath && !isBrokenLink) {
     const mdPath = path.join(realPath, "SKILL.md");
     if (fs.existsSync(mdPath)) {
@@ -65,9 +68,18 @@ function inspectSkillDir(
       try {
         mdText = fs.readFileSync(mdPath, "utf8");
         mtimeMs = fs.statSync(mdPath).mtimeMs;
+        lineCount = mdText === "" ? 0 : mdText.replace(/\r\n/g, "\n").split("\n").length;
       } catch {
         mdText = "";
       }
+    }
+    try {
+      const files = walkSkillFiles(realPath, { includeNoise: false });
+      scriptFiles = Array.from(files.keys())
+        .filter((rel) => isExecutableScriptPath(rel))
+        .sort();
+    } catch {
+      scriptFiles = [];
     }
   }
 
@@ -85,6 +97,9 @@ function inspectSkillDir(
     linkTarget,
     isBrokenLink,
     hasSkillMd,
+    hasScripts: scriptFiles.length > 0,
+    scriptFiles,
+    lineCount,
     contentHash,
     frontmatter,
     descriptionLength: (frontmatter.description ?? "").length,
@@ -209,6 +224,7 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
           agent: pairs[0][1][0],
           severity: "MEDIUM",
           kind: "divergent-copy",
+          category: "runtime",
           detail: `${diff.summary} (${pairs[0][1].join(",")} vs ${pairs[1][1].join(",")})`,
           suggestion: "Review both copies and unify via Junction or update the stale copy.",
         });
@@ -218,12 +234,17 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
     allDefects.push(...defects);
 
     const allSlashOnly = instances.every((i) => i.frontmatter.disableModelInvocation);
+    const mergedScripts = Array.from(new Set(instances.flatMap((i) => i.scriptFiles))).sort();
+    const maxLineCount = Math.max(0, ...instances.map((i) => i.lineCount));
     skills.push({
       name,
       description: primary.frontmatter.description ?? "",
       owner,
       source,
       visibility: allSlashOnly ? "slash-only" : "auto",
+      hasScripts: mergedScripts.length > 0,
+      scriptFiles: mergedScripts,
+      lineCount: maxLineCount,
       activeAgents,
       stashedAgents,
       instances,

@@ -137,8 +137,10 @@ async function main(): Promise<void> {
       console.log(
         `By Agent (active): agents=${s.byAgentActive.agents}, claude=${s.byAgentActive.claude}, codex=${s.byAgentActive.codex}, gemini=${s.byAgentActive.gemini}`
       );
+      const activeScripted = report.skills.filter((sk) => sk.activeAgents.length > 0 && sk.hasScripts).length;
+      const activeDocOnly = s.activeUnique - activeScripted;
       console.log(
-        `Visibility (active): auto=${s.autoDiscoverable}, slash-only=${s.slashOnly}`
+        `Visibility (active): auto=${s.autoDiscoverable}, slash-only=${s.slashOnly} | Capabilities: scripted=${activeScripted}, doc-only=${activeDocOnly}`
       );
       console.log(
         `Sources: ${s.trackedSources} tracked, ${s.untrackedSources} untracked`
@@ -148,13 +150,18 @@ async function main(): Promise<void> {
       );
 
       if (report.defects.length > 0) {
-        console.log("\n--- Runtime Defects ---");
-        for (const d of report.defects) {
-          console.log(`  [${d.severity}] ${d.skill} (${d.agent}) — ${d.detail}`);
+        const sevRank = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+        const sortedDefs = [...report.defects].sort(
+          (a, b) => sevRank[a.severity] - sevRank[b.severity] || a.skill.localeCompare(b.skill)
+        );
+        console.log("\n--- Runtime, Portability & Silent-Failure Diagnostics ---");
+        for (const d of sortedDefs) {
+          const cat = d.category ? `[${d.category}] ` : "";
+          console.log(`  [${d.severity}] ${cat}${d.skill} (${d.agent}) — ${d.detail}`);
           console.log(`         -> ${d.suggestion}`);
         }
       } else {
-        console.log("\n[OK] Zero runtime defects detected.");
+        console.log("\n[OK] Zero runtime or portability defects detected.");
       }
 
       if (report.diffs.length > 0) {

@@ -221,12 +221,21 @@
       <section id="view-doctor" class="view-section" hidden>
         <div class="banner-card" id="health-banner">
           <div>
-            <h3 id="health-banner-title">本机技能健康体检</h3>
-            <p id="health-banner-desc">自动检查失效脚本路径、缺失的配套软件、以及多个 AI 工具里的重复副本差异。</p>
+            <h3 id="health-banner-title">本机技能健康体检（Doctor v2）</h3>
+            <p id="health-banner-desc">自动检查运行时路径/依赖故障、跨宿主兼容断裂（Codex 忽略安全开关/Gemini 嵌套深度）、六大静默失败（BOM/YAML 冒号/大小写）以及路由篇幅健康。</p>
           </div>
         </div>
 
-        <h3 class="group-heading">需要留意的问题</h3>
+        <div class="section-bar" style="margin-top:16px">
+          <h3 class="group-heading" style="margin:0">体检发现</h3>
+          <div class="segmented" id="doctor-category-filters">
+            <button class="seg-btn active" data-doc-cat="all">全部</button>
+            <button class="seg-btn" data-doc-cat="runtime">运行时</button>
+            <button class="seg-btn" data-doc-cat="portability">跨宿主兼容</button>
+            <button class="seg-btn" data-doc-cat="silent-failure">静默失败</button>
+            <button class="seg-btn" data-doc-cat="routing">路由与篇幅</button>
+          </div>
+        </div>
         <div id="defects-list" class="doctor-cards"></div>
 
         <h3 class="group-heading">多个 AI 工具里重复安装的技能</h3>
@@ -269,6 +278,11 @@
       <div class="drawer-block">
         <div class="block-label">更新来源</div>
         <div id="drawer-source" class="source-box"></div>
+      </div>
+
+      <div class="drawer-block" id="drawer-scripts-block" hidden>
+        <div class="block-label">可执行脚本清单（运行时继承宿主终端权限）</div>
+        <div id="drawer-scripts" class="confirm-items" style="margin-bottom:0"></div>
       </div>
 
       <div class="drawer-block" id="drawer-defects-block" hidden>
