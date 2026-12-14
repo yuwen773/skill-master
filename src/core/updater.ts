@@ -4,6 +4,7 @@ import path from "node:path";
 import type { UnifiedSkill, UpdateChannel, UpdateCheckResult } from "../types.js";
 import { computeSkillContentHash, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
 import type { RuntimePaths } from "./paths.js";
+import { createSkillSnapshot } from "./snapshots.js";
 import { readUserRegistry, writeUserRegistry } from "./sources.js";
 
 interface GitHubTreeItem {
@@ -189,7 +190,7 @@ async function fetchLatestStableRelease(
   return stable ?? null;
 }
 
-async function fetchRepoTree(
+export async function fetchRepoTree(
   repo: string,
   channel: UpdateChannel,
   branch?: string,
@@ -429,6 +430,11 @@ export async function checkUpdates(
         status = localModified ? "local-modified" : "update-available";
       }
 
+      const staleDays = cached.commitDate
+        ? Math.max(0, Math.floor((Date.now() - Date.parse(cached.commitDate)) / 86_400_000))
+        : undefined;
+      const isStale = typeof staleDays === "number" && !Number.isNaN(staleDays) && staleDays >= 180;
+
       results.push({
         name: sk.name,
         owner: sk.owner,
@@ -444,6 +450,8 @@ export async function checkUpdates(
         remoteSha: remoteTreeSha.slice(0, 10),
         remoteCommitDate: cached.commitDate,
         remoteCommitMessage: cached.commitMessage,
+        staleDays: Number.isNaN(staleDays) ? undefined : staleDays,
+        isStale,
         localModified,
         copiesCount: distinctCopies.length,
       });
@@ -472,19 +480,6 @@ export interface ApplyUpdateResult {
   preservedConfigs: string[];
   remoteVersion?: string;
   message: string;
-}
-
-function copyDirSync(src: string, dst: string): void {
-  fs.mkdirSync(dst, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, entry.name);
-    const d = path.join(dst, entry.name);
-    if (entry.isDirectory()) {
-      copyDirSync(s, d);
-    } else if (entry.isFile()) {
-      fs.copyFileSync(s, d);
-    }
-  }
 }
 
 /**
@@ -549,9 +544,17 @@ export async function applySkillUpdate(
     const snaps: string[] = [];
     for (let idx = 0; idx < realPaths.length; idx++) {
       const dir = realPaths[idx];
-      const snap = path.join(paths.snapshotsDir, stamp, `${skill.name}-copy${idx + 1}`);
-      copyDirSync(dir, snap);
-      snaps.push(snap);
+      const snapRec = createSkillSnapshot(paths, {
+        skill: skill.name,
+        sourceDir: dir,
+        stamp,
+        copyIndex: idx,
+        totalCopies: realPaths.length,
+        reason: "pre-update",
+        repo: skill.source.repo,
+        fromVersion: skill.source.installedVersion,
+      });
+      snaps.push(snapRec.snapshotPath);
       execFileSync("git", ["-C", dir, "pull", "--ff-only"], { stdio: "pipe", timeout: 20000 });
     }
     return {
@@ -631,10 +634,18 @@ export async function applySkillUpdate(
 
   for (let idx = 0; idx < realPaths.length; idx++) {
     const targetDir = realPaths[idx];
-    const snapName = realPaths.length > 1 ? `${skill.name}-copy${idx + 1}` : skill.name;
-    const snap = path.join(paths.snapshotsDir, stamp, snapName);
-    copyDirSync(targetDir, snap);
-    snapshotPaths.push(snap);
+    const snapRec = createSkillSnapshot(paths, {
+      skill: skill.name,
+      sourceDir: targetDir,
+      stamp,
+      copyIndex: idx,
+      totalCopies: realPaths.length,
+      reason: "pre-update",
+      repo: skill.source.repo,
+      fromVersion: skill.source.installedVersion,
+      toVersion: tree.versionTag ?? tree.commitSha.slice(0, 10),
+    });
+    snapshotPaths.push(snapRec.snapshotPath);
 
     const existingFiles = walkSkillFiles(targetDir, { includeNoise: false });
     const preserved = new Map<string, Buffer>();

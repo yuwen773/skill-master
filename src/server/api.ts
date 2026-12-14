@@ -3,10 +3,12 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentId, UpdateChannel } from "../types.js";
+import { previewSkillUpdate } from "../core/diff-preview.js";
 import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
 import { computeSkillContentHash } from "../core/hash.js";
 import type { RuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
+import { listSnapshots, rollbackSkillSnapshot } from "../core/snapshots.js";
 import { bindUserSource, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
 import { stashSkill, unstashSkill } from "../core/stash.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
@@ -279,6 +281,53 @@ export async function startWebServer(
         const report = scanWorkspace(paths);
         const results = await checkUpdates(report.skills, paths, names);
         sendJson(res, 200, { ok: true, results });
+        return;
+      }
+
+      if (pathname === "/api/update-preview" && method === "POST") {
+        const body = await readJsonBody(req);
+        const name = String(body.name ?? "").trim();
+        const report = scanWorkspace(paths);
+        const sk = report.skills.find((s) => s.name === name);
+        if (!sk) {
+          sendJson(res, 404, { ok: false, error: `找不到技能：${name}` });
+          return;
+        }
+        const preview = await previewSkillUpdate(sk);
+        sendJson(res, 200, { ok: true, preview });
+        return;
+      }
+
+      if (pathname === "/api/snapshots" && method === "GET") {
+        const skill = reqUrl.searchParams.get("skill")?.trim() || undefined;
+        const snapshots = listSnapshots(paths, skill);
+        sendJson(res, 200, { ok: true, snapshots });
+        return;
+      }
+
+      if (pathname === "/api/rollback" && method === "POST") {
+        const body = await readJsonBody(req);
+        const snapshotId = String(body.snapshotId ?? "").trim();
+        if (!snapshotId) {
+          sendJson(res, 400, { ok: false, error: "缺少 snapshotId 参数" });
+          return;
+        }
+        const reportBefore = scanWorkspace(paths);
+        const targetSnap = listSnapshots(paths).find((s) => s.id === snapshotId);
+        const currentSkill = targetSnap
+          ? reportBefore.skills.find((s) => s.name === targetSnap.skill)
+          : undefined;
+        const result = rollbackSkillSnapshot(paths, snapshotId, currentSkill);
+        if (!result.restored) {
+          sendJson(res, 400, { ok: false, error: result.message, result });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          result,
+          snapshots: listSnapshots(paths),
+          report: scanWorkspace(paths),
+        });
         return;
       }
 

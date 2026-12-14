@@ -11,10 +11,12 @@ process.emitWarning = ((warning: unknown, ...args: unknown[]) => {
 }) as typeof process.emitWarning;
 
 import type { AgentId, UpdateChannel } from "../types.js";
+import { previewSkillUpdate } from "../core/diff-preview.js";
 import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
 import { computeSkillContentHash } from "../core/hash.js";
 import { ALL_AGENTS, getRuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
+import { listSnapshots, rollbackSkillSnapshot } from "../core/snapshots.js";
 import { bindUserSource, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
 import { stashSkill, unstashSkill } from "../core/stash.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
@@ -92,8 +94,17 @@ Usage:
   skill-master check [name...] [--json]       (or: sm check)
       Check upstream updates (Release-first with automatic main fallback)
 
+  skill-master diff <name> [--json]           (alias: preview)
+      Preview file-level update Diff & incremental risk highlights (read-only)
+
   skill-master update <name|owner/repo|--all> [--force] [--dry-run]
       Safely update a skill, an entire suite (owner/repo), or all available updates
+
+  skill-master snapshots [skill] [--json]
+      List rollback snapshots stored in ~/.skill-master/snapshots/
+
+  skill-master rollback <snapshot-id>
+      Safely restore a skill from a snapshot (creates a pre-rollback safety backup)
 `.trim());
 }
 
@@ -479,8 +490,9 @@ async function main(): Promise<void> {
             : `${r.localSha ?? "none"} -> ${r.remoteSha ?? "?"}`;
           const track = r.trackUsed ? `[${r.trackUsed}]` : "";
           const copies = r.copiesCount && r.copiesCount > 1 ? ` (${r.copiesCount} copies)` : "";
+          const stale = r.isStale && r.staleDays ? ` [stale ${r.staleDays}d]` : "";
           console.log(
-            `  [UPDATE] ${r.name.padEnd(28)} ${track.padEnd(10)} ${r.source.repo ?? r.source.url ?? ""} (${verStr})${copies}`
+            `  [UPDATE] ${r.name.padEnd(28)} ${track.padEnd(10)} ${r.source.repo ?? r.source.url ?? ""} (${verStr})${copies}${stale}`
           );
         }
       }
@@ -495,6 +507,126 @@ async function main(): Promise<void> {
         for (const r of grouped.error) {
           console.log(`  [ERR] ${r.name}: ${r.error}`);
         }
+      }
+      return;
+    }
+
+    case "diff":
+    case "preview": {
+      const [skillName] = rest;
+      if (!skillName) {
+        console.error("Usage: skill-master diff <skill-name> [--json]");
+        process.exitCode = 1;
+        return;
+      }
+      const report = scanWorkspace(paths);
+      const sk = report.skills.find((s) => s.name === skillName);
+      if (!sk) {
+        console.error(`Skill not found: ${skillName}`);
+        process.exitCode = 1;
+        return;
+      }
+      const preview = await previewSkillUpdate(sk);
+      if (asJson) {
+        console.log(JSON.stringify(preview, null, 2));
+        return;
+      }
+      const verJump = preview.remoteVersion
+        ? `${preview.localVersion ?? "local"} -> ${preview.remoteVersion}`
+        : preview.remoteCommitSha;
+      console.log(
+        `\n=== Update Diff Preview: ${preview.skill} (${preview.repo}@${verJump}) ===`
+      );
+      console.log(
+        `Files: +${preview.summary.added} added, ~${preview.summary.modified} modified, -${preview.summary.removed} removed, ${preview.summary.unchanged} unchanged (+${preview.summary.totalAddedLines} / -${preview.summary.totalRemovedLines} lines)`
+      );
+      if (preview.staleDays !== undefined && preview.staleDays >= 180) {
+        console.log(`Note: Upstream last updated ${preview.staleDays} days ago.`);
+      }
+      if (preview.risks.length === 0) {
+        console.log("[SAFE] Zero incremental risk findings on added files/lines.");
+      } else {
+        console.log(
+          `\n--- Incremental Risk Highlights (HIGH=${preview.summary.riskHigh}, MEDIUM=${preview.summary.riskMedium}, INFO=${preview.summary.riskInfo}) ---`
+        );
+        for (const r of preview.risks) {
+          const loc = r.line ? `${r.file}:${r.line}` : r.file;
+          console.log(`  [${r.severity}] ${loc} — ${r.summary}`);
+          console.log(`         ${r.snippet}`);
+        }
+      }
+      const changedFiles = preview.files.filter((f) => f.status !== "unchanged");
+      if (changedFiles.length === 0) {
+        console.log("\n(No file content differences detected.)");
+      } else {
+        console.log("\n--- File Diffs ---");
+        for (const f of changedFiles) {
+          const tag = f.status === "added" ? "ADD" : f.status === "removed" ? "DEL" : "MOD";
+          const scriptTag = f.isScript ? " [script]" : "";
+          console.log(`\n[${tag}] ${f.path}${scriptTag} (+${f.addedLines}/-${f.removedLines})`);
+          for (const line of f.hunks.slice(0, 40)) {
+            console.log(`  ${line}`);
+          }
+          if (f.hunks.length > 40 || f.truncated) {
+            console.log("  ... (diff truncated)");
+          }
+        }
+      }
+      return;
+    }
+
+    case "snapshots": {
+      const [skillFilter] = rest;
+      const snaps = listSnapshots(paths, skillFilter);
+      if (asJson) {
+        console.log(JSON.stringify(snaps, null, 2));
+        return;
+      }
+      if (snaps.length === 0) {
+        console.log(
+          skillFilter
+            ? `No snapshots found for "${skillFilter}".`
+            : "No rollback snapshots found yet (snapshots are created automatically before updates)."
+        );
+        return;
+      }
+      console.log(
+        `${"SNAPSHOT ID".padEnd(46)} ${"SKILL".padEnd(22)} ${"REASON".padEnd(13)} ${"VERSION".padEnd(18)} FILES`
+      );
+      console.log("-".repeat(108));
+      for (const s of snaps) {
+        const ver = s.fromVersion
+          ? `${s.fromVersion}${s.toVersion ? " -> " + s.toVersion : ""}`
+          : "-";
+        console.log(
+          `${s.id.padEnd(46)} ${s.skill.padEnd(22)} ${s.reason.padEnd(13)} ${ver.padEnd(18)} ${s.fileCount}`
+        );
+      }
+      console.log(`\nTotal: ${snaps.length}. Rollback with: sm rollback <snapshot-id>`);
+      return;
+    }
+
+    case "rollback": {
+      const [snapshotId] = rest;
+      if (!snapshotId) {
+        console.error("Usage: skill-master rollback <snapshot-id>");
+        process.exitCode = 1;
+        return;
+      }
+      const report = scanWorkspace(paths);
+      const targetSnap = listSnapshots(paths).find((s) => s.id === snapshotId);
+      const currentSkill = targetSnap
+        ? report.skills.find((s) => s.name === targetSnap.skill)
+        : undefined;
+      const res = rollbackSkillSnapshot(paths, snapshotId, currentSkill);
+      if (!res.restored) {
+        console.error(`[ERROR] ${res.message}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`[RESTORED] ${res.message}`);
+      if (res.preservedConfigs.length > 0) {
+        console.log(`           preserved local configs: ${res.preservedConfigs.join(", ")}`);
       }
       return;
     }

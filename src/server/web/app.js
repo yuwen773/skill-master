@@ -54,6 +54,7 @@ const VIEW_META = {
 const state = {
   report: null,
   updates: [],
+  snapshots: [],
   view: "skills",
   filter: "all",
   agent: "all",
@@ -108,7 +109,12 @@ async function api(url, opts) {
 }
 
 async function loadScan() {
-  state.report = await api("/api/scan");
+  const [scanData, snapData] = await Promise.all([
+    api("/api/scan"),
+    api("/api/snapshots").catch(() => ({ snapshots: [] })),
+  ]);
+  state.report = scanData;
+  state.snapshots = snapData.snapshots || [];
   state.selected.clear();
   renderAll();
   if (state.drawerSkill) {
@@ -438,6 +444,11 @@ function renderSingleUpdateCard(u) {
       ? `<span class="pill" title="升级时会自动同步更新所有物理目录副本">同步 ${u.copiesCount} 份副本</span>`
       : "";
 
+  const staleBadge =
+    u.isStale && typeof u.staleDays === "number"
+      ? `<span class="pill warn" title="该外部技能上游已超过 180 天未更新；若属于旧模型能力补齐型技能，可考虑收进 Stash 暂存柜">上游 ${u.staleDays} 天未更新</span>`
+      : "";
+
   let sub = "";
   if (u.status === "update-available") {
     const relLink = u.releaseUrl
@@ -464,9 +475,19 @@ function renderSingleUpdateCard(u) {
 
   let actionBtn = "";
   if (u.status === "update-available") {
-    actionBtn = `<button class="btn btn-primary btn-sm" data-apply-update="${esc(u.name)}">安全升级</button>`;
+    actionBtn = `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+        <button class="btn btn-secondary btn-sm" data-preview-update="${esc(u.name)}">预览 Diff</button>
+        <button class="btn btn-primary btn-sm" data-apply-update="${esc(u.name)}">安全升级</button>
+      </div>
+    `;
   } else if (u.status === "local-modified") {
-    actionBtn = `<button class="btn btn-warn btn-sm" data-force-update="${esc(u.name)}">先备份再覆盖升级</button>`;
+    actionBtn = `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+        <button class="btn btn-secondary btn-sm" data-preview-update="${esc(u.name)}" data-preview-force="true">预览 Diff</button>
+        <button class="btn btn-warn btn-sm" data-force-update="${esc(u.name)}">备份覆盖</button>
+      </div>
+    `;
   } else if (u.status === "untracked") {
     actionBtn = `
       <button class="btn btn-primary btn-sm" data-discover-one="${esc(u.name)}">自动查找关联</button>
@@ -488,6 +509,7 @@ function renderSingleUpdateCard(u) {
           ${trackBadge}
           ${verBadge}
           ${copiesBadge}
+          ${staleBadge}
         </div>
         <p class="item-card-sub">${sub}</p>
         ${notesHtml}
@@ -507,6 +529,7 @@ function renderUpdatesView() {
 
   if (state.updates.length === 0) {
     listEl.innerHTML = `<div class="empty-state">还没有检查过远端版本，点击上方「立即检查」即可一次性检测全部技能（同仓库自动聚合为套件）。</div>`;
+    renderSnapshotsSection();
     return;
   }
 
@@ -581,9 +604,9 @@ function renderUpdatesView() {
               : "";
           const btn =
             m.status === "update-available"
-              ? `<button class="btn btn-secondary btn-sm" data-apply-update="${esc(m.name)}">单独升级</button>`
+              ? `<div style="display:flex;gap:6px"><button class="btn btn-secondary btn-sm" data-preview-update="${esc(m.name)}">预览 Diff</button><button class="btn btn-primary btn-sm" data-apply-update="${esc(m.name)}">单独升级</button></div>`
               : m.status === "local-modified"
-                ? `<button class="btn btn-warn btn-sm" data-force-update="${esc(m.name)}">备份覆盖</button>`
+                ? `<div style="display:flex;gap:6px"><button class="btn btn-secondary btn-sm" data-preview-update="${esc(m.name)}" data-preview-force="true">预览 Diff</button><button class="btn btn-warn btn-sm" data-force-update="${esc(m.name)}">备份覆盖</button></div>`
                 : "";
           return `
             <div class="suite-member-row">
@@ -623,6 +646,52 @@ function renderUpdatesView() {
           <div class="suite-body" ${expanded ? "" : "hidden"}>
             ${membersHtml}
           </div>
+        </div>
+      `;
+    })
+    .join("");
+  renderSnapshotsSection();
+}
+
+function formatSnapTime(iso) {
+  if (!iso) return "-";
+  return String(iso).replace("T", " ").slice(0, 19);
+}
+
+function renderSnapshotsSection() {
+  const listEl = $("#snapshots-list");
+  const metaEl = $("#snapshots-meta");
+  if (!listEl || !metaEl) return;
+  const snaps = state.snapshots || [];
+  metaEl.textContent = `共 ${snaps.length} 条快照（存于 ~/.skill-master/snapshots/）`;
+  if (snaps.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">暂无回滚快照。执行任意一次「安全升级」时，系统会自动在此保存旧版完整备份。</div>`;
+    return;
+  }
+  listEl.innerHTML = snaps
+    .slice(0, 30)
+    .map((s) => {
+      const reasonBadge =
+        s.reason === "pre-update"
+          ? `<span class="pill trigger-auto">升级前备份</span>`
+          : s.reason === "pre-rollback"
+            ? `<span class="pill warn">回滚前保护</span>`
+            : `<span class="pill">历史快照</span>`;
+      const verBadge = s.fromVersion
+        ? `<span class="pill" style="font-family:var(--font-mono)">${esc(s.fromVersion)}${s.toVersion ? " → " + esc(s.toVersion) : ""}</span>`
+        : "";
+      return `
+        <div class="item-card">
+          <div class="item-card-body">
+            <div class="item-card-title">
+              <span style="font-family:var(--font-mono)">${esc(s.skill)}</span>
+              ${reasonBadge}
+              ${verBadge}
+              <span class="pill">${s.fileCount} 个文件</span>
+            </div>
+            <p class="item-card-sub">时间：${esc(formatSnapTime(s.createdAt))} · 快照 ID：<code>${esc(s.id)}</code></p>
+          </div>
+          <button class="btn btn-secondary btn-sm" data-rollback-snap="${esc(s.id)}" data-rollback-skill="${esc(s.skill)}">回滚到此版本</button>
         </div>
       `;
     })
@@ -760,6 +829,30 @@ async function openDrawer(skillName) {
       defBlock.hidden = true;
     }
 
+    // Skill-specific snapshots block in drawer
+    const snapBlock = $("#drawer-snapshots-block");
+    const skillSnaps = (state.snapshots || []).filter((s) => s.skill === sk.name);
+    if (skillSnaps.length > 0) {
+      snapBlock.hidden = false;
+      $("#drawer-snapshots").innerHTML = skillSnaps
+        .slice(0, 6)
+        .map((s) => {
+          const ver = s.fromVersion ? `${s.fromVersion}${s.toVersion ? " → " + s.toVersion : ""}` : s.reason;
+          return `
+            <div class="snap-mini-row">
+              <div>
+                <strong>${esc(ver)}</strong>
+                <div style="color:var(--muted);font-size:11px">${esc(formatSnapTime(s.createdAt))} · ${s.fileCount} 文件</div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" data-rollback-snap="${esc(s.id)}" data-rollback-skill="${esc(s.skill)}">回滚</button>
+            </div>
+          `;
+        })
+        .join("");
+    } else {
+      snapBlock.hidden = true;
+    }
+
     $("#drawer-md").textContent = data.markdown || "(无 SKILL.md 内容)";
   } catch (err) {
     $("#drawer-md").textContent = `加载失败：${err.message}`;
@@ -878,8 +971,10 @@ async function runApplyUpdates(names, force = false) {
       body: JSON.stringify({ names, force }),
     });
     state.report = data.report;
+    const snapData = await api("/api/snapshots").catch(() => ({ snapshots: state.snapshots }));
+    state.snapshots = snapData.snapshots || [];
     const okCount = data.results.filter((r) => r.updated).length;
-    showToast(`升级完成：成功 ${okCount} / ${names.length} 个（旧版已自动备份）`);
+    showToast(`升级完成：成功 ${okCount} / ${names.length} 个（旧版已自动备份至快照历史）`);
     await runCheckUpdates();
   } catch (err) {
     showToast(`升级失败：${err.message}`);
@@ -1011,6 +1106,52 @@ function renderSingleDiscoverCandidates(result) {
             ${desc ? `<div class="discover-cand-desc">${esc(desc)}</div>` : ""}
           </div>
           <button type="button" class="btn btn-secondary btn-sm" data-pick-discovered="${idx}">选定此源</button>
+        </div>
+      `;
+    })
+    .join("");
+  renderSnapshotsSection();
+}
+
+function formatSnapTime(iso) {
+  if (!iso) return "-";
+  return String(iso).replace("T", " ").slice(0, 19);
+}
+
+function renderSnapshotsSection() {
+  const listEl = $("#snapshots-list");
+  const metaEl = $("#snapshots-meta");
+  if (!listEl || !metaEl) return;
+  const snaps = state.snapshots || [];
+  metaEl.textContent = `共 ${snaps.length} 条快照（存于 ~/.skill-master/snapshots/）`;
+  if (snaps.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">暂无回滚快照。执行任意一次「安全升级」时，系统会自动在此保存旧版完整备份。</div>`;
+    return;
+  }
+  listEl.innerHTML = snaps
+    .slice(0, 30)
+    .map((s) => {
+      const reasonBadge =
+        s.reason === "pre-update"
+          ? `<span class="pill trigger-auto">升级前备份</span>`
+          : s.reason === "pre-rollback"
+            ? `<span class="pill warn">回滚前保护</span>`
+            : `<span class="pill">历史快照</span>`;
+      const verBadge = s.fromVersion
+        ? `<span class="pill" style="font-family:var(--font-mono)">${esc(s.fromVersion)}${s.toVersion ? " → " + esc(s.toVersion) : ""}</span>`
+        : "";
+      return `
+        <div class="item-card">
+          <div class="item-card-body">
+            <div class="item-card-title">
+              <span style="font-family:var(--font-mono)">${esc(s.skill)}</span>
+              ${reasonBadge}
+              ${verBadge}
+              <span class="pill">${s.fileCount} 个文件</span>
+            </div>
+            <p class="item-card-sub">时间：${esc(formatSnapTime(s.createdAt))} · 快照 ID：<code>${esc(s.id)}</code></p>
+          </div>
+          <button class="btn btn-secondary btn-sm" data-rollback-snap="${esc(s.id)}" data-rollback-skill="${esc(s.skill)}">回滚到此版本</button>
         </div>
       `;
     })
@@ -1261,6 +1402,171 @@ function renderBindCandidates(candidates) {
     .join("");
 }
 
+const diffPreviewState = {
+  skill: null,
+  force: false,
+};
+
+async function openDiffPreviewModal(skillName, force = false) {
+  diffPreviewState.skill = skillName;
+  diffPreviewState.force = force;
+  const dlg = $("#diff-dialog");
+  $("#diff-title").textContent = `升级前 Diff 与增量风险预览 · ${skillName}`;
+  $("#diff-sub-badges").innerHTML = "";
+  $("#diff-content").hidden = true;
+  $("#diff-loading").hidden = false;
+  const applyBtn = $("#diff-apply-btn");
+  applyBtn.disabled = true;
+  applyBtn.className = force ? "btn btn-danger" : "btn btn-primary";
+  applyBtn.textContent = force ? "先备份并覆盖升级" : "确认安全升级";
+  dlg.showModal();
+
+  try {
+    const data = await api("/api/update-preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: skillName }),
+    });
+    const p = data.preview;
+    const verJump = p.remoteVersion
+      ? `${p.localVersion ? p.localVersion + " → " : ""}${p.remoteVersion}`
+      : p.remoteCommitSha;
+    $("#diff-sub-badges").innerHTML = `
+      <span class="pill" style="font-family:var(--font-mono)">${esc(p.repo)}${p.subpath ? "/" + esc(p.subpath) : ""}</span>
+      <span class="pill trigger-auto">${p.trackUsed === "release" ? "Release 正式版" : "main 分支"}</span>
+      <span class="pill" style="font-family:var(--font-mono)">${esc(verJump)}</span>
+      ${p.releaseUrl ? `<a href="${esc(p.releaseUrl)}" target="_blank" rel="noreferrer" class="btn-link" style="font-size:12px">查看 Release ↗</a>` : ""}
+    `;
+
+    const notesEl = $("#diff-release-notes");
+    if (p.releaseNotes) {
+      notesEl.hidden = false;
+      notesEl.textContent = p.releaseNotes;
+    } else {
+      notesEl.hidden = true;
+    }
+
+    const s = p.summary;
+    $("#diff-summary").innerHTML = `
+      <span class="pill tool-on">+${s.added} 新增文件</span>
+      <span class="pill">~${s.modified} 修改文件</span>
+      <span class="pill">-${s.removed} 移除文件</span>
+      <span class="pill" style="font-family:var(--font-mono)">+${s.totalAddedLines} / -${s.totalRemovedLines} 行</span>
+      ${s.newScriptsCount > 0 ? `<span class="pill warn">新增 ${s.newScriptsCount} 个可执行脚本</span>` : ""}
+      ${typeof p.staleDays === "number" && p.staleDays >= 180 ? `<span class="pill warn">上游已 ${p.staleDays} 天未更新</span>` : ""}
+    `;
+
+    // Incremental Risk Gate panel
+    const riskPanel = $("#diff-risk-panel");
+    if (!p.risks || p.risks.length === 0) {
+      riskPanel.innerHTML = `<div class="risk-safe-banner">✅ <strong>增量风险审计通过：</strong>本次更新的新增/改动行中，未发现新增高危脚本、远程管道执行、敏感凭据路径或疑似提示词注入。</div>`;
+    } else {
+      riskPanel.innerHTML = p.risks
+        .map((r) => {
+          const cls = r.severity === "HIGH" ? "risk-high" : r.severity === "MEDIUM" ? "risk-medium" : "";
+          const badgeCls = r.severity === "HIGH" ? "pill danger" : r.severity === "MEDIUM" ? "pill warn" : "pill";
+          const loc = r.line ? `${r.file}:${r.line}` : r.file;
+          return `
+            <div class="risk-card ${cls}">
+              <div class="risk-card-head">
+                <span class="${badgeCls}">${esc(r.severity)}</span>
+                <span style="font-family:var(--font-mono)">${esc(loc)}</span>
+                <span>${esc(r.summary)}</span>
+              </div>
+              <pre class="risk-card-code">${esc(r.snippet)}</pre>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    // File-level unified diff cards
+    const changed = (p.files || []).filter((f) => f.status !== "unchanged");
+    const filesEl = $("#diff-files");
+    if (changed.length === 0) {
+      filesEl.innerHTML = `<div class="empty-state">本地文件与远端目标版本内容完全一致（无内容差异）。</div>`;
+    } else {
+      filesEl.innerHTML = changed
+        .map((f, idx) => {
+          const tag =
+            f.status === "added"
+              ? `<span class="pill tool-on">新增</span>`
+              : f.status === "removed"
+                ? `<span class="pill danger">移除</span>`
+                : `<span class="pill">修改</span>`;
+          const scriptPill = f.isScript ? `<span class="pill warn">可执行脚本</span>` : "";
+          const linesHtml = (f.hunks || [])
+            .map((line) => {
+              const cls = line.startsWith("@@")
+                ? "hunk"
+                : line.startsWith("+")
+                  ? "add"
+                  : line.startsWith("-")
+                    ? "del"
+                    : "";
+              return `<span class="diff-line ${cls}">${esc(line)}</span>`;
+            })
+            .join("");
+          const trunc = f.truncated ? `<span class="diff-line hunk">...（单文件差异较长已截断显示）</span>` : "";
+          return `
+            <details class="diff-file-card" ${idx < 3 ? "open" : ""}>
+              <summary>
+                <div class="diff-file-meta">
+                  ${tag}
+                  <strong>${esc(f.path)}</strong>
+                  ${scriptPill}
+                </div>
+                <span style="color:var(--muted)">+${f.addedLines} / -${f.removedLines}</span>
+              </summary>
+              <pre class="diff-code">${linesHtml}${trunc}</pre>
+            </details>
+          `;
+        })
+        .join("");
+    }
+
+    if (p.localModified && !force) {
+      diffPreviewState.force = true;
+      applyBtn.className = "btn btn-danger";
+      applyBtn.textContent = "先备份并覆盖升级（检测到本地改动）";
+    }
+    applyBtn.disabled = false;
+    $("#diff-loading").hidden = true;
+    $("#diff-content").hidden = false;
+  } catch (err) {
+    $("#diff-loading").hidden = true;
+    $("#diff-content").hidden = false;
+    $("#diff-summary").innerHTML = "";
+    $("#diff-risk-panel").innerHTML = "";
+    $("#diff-files").innerHTML = `<div class="empty-state">无法生成 Diff 预览：${esc(err.message)}</div>`;
+  }
+}
+
+async function runRollbackSnapshot(snapshotId, skillName) {
+  const ok = await confirmAction({
+    title: `确认将「${skillName}」回滚到此快照？`,
+    desc: `快照 ID：${snapshotId}。回滚会还原快照时的文件状态，并自动移除升级后多出来的非私有文件。`,
+    note: "双保险机制：回滚前会自动把当前版本再次备份为 pre-rollback 快照，同时完整保留 config/servers.json 等本地私有配置。",
+    okText: "确认回滚",
+  });
+  if (!ok) return;
+  showToast(`正在回滚「${skillName}」...`);
+  try {
+    const data = await api("/api/rollback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ snapshotId }),
+    });
+    state.report = data.report;
+    state.snapshots = data.snapshots || [];
+    renderAll();
+    if (state.drawerSkill === skillName) openDrawer(skillName);
+    showToast(data.result?.message || `已将「${skillName}」回滚至快照`);
+  } catch (err) {
+    showToast(`回滚失败：${err.message}`);
+  }
+}
+
 function openBindModal(name, repo, subpath, autoDiscover = false) {
   resetBindDetectUI();
   $("#bind-skill-name").textContent = name;
@@ -1421,6 +1727,20 @@ document.addEventListener("click", (e) => {
   const drawerTrigger = e.target.closest("[data-open-drawer]");
   if (drawerTrigger) {
     openDrawer(drawerTrigger.dataset.openDrawer);
+    return;
+  }
+
+  const prevUpd = e.target.closest("[data-preview-update]");
+  if (prevUpd) {
+    e.stopPropagation();
+    openDiffPreviewModal(prevUpd.dataset.previewUpdate, prevUpd.dataset.previewForce === "true");
+    return;
+  }
+
+  const rbSnap = e.target.closest("[data-rollback-snap]");
+  if (rbSnap) {
+    e.stopPropagation();
+    runRollbackSnapshot(rbSnap.dataset.rollbackSnap, rbSnap.dataset.rollbackSkill);
     return;
   }
 
@@ -1629,6 +1949,16 @@ $("#btn-update-all").addEventListener("click", async () => {
     okText: `确认升级 ${names.length} 个`,
   });
   if (ok) runApplyUpdates(names, false);
+});
+
+$("#diff-cancel").addEventListener("click", () => $("#diff-dialog").close());
+$("#diff-close-x").addEventListener("click", () => $("#diff-dialog").close());
+$("#diff-apply-btn").addEventListener("click", () => {
+  const skill = diffPreviewState.skill;
+  const force = diffPreviewState.force;
+  if (!skill) return;
+  $("#diff-dialog").close();
+  runApplyUpdates([skill], force);
 });
 
 $("#btn-discover-batch").addEventListener("click", openBatchDiscoverModal);

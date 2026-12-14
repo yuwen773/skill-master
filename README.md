@@ -35,9 +35,14 @@ sm discover -i
 sm discover pptx
 
 # 安全升级单个技能或整个仓库套件（自动备份快照 + 同步全部物理副本）
+sm diff web-access        # 升级前只读预览文件级 Diff 与增量风险高亮
 sm update web-access
 sm update mattpocock/skills
 sm update --all
+
+# 查看回滚快照历史并一键安全回滚（回滚前自动再拍保护快照）
+sm snapshots
+sm rollback <snapshot-id>
 
 # 暂存 / 取出启用技能（像 git stash 一样不删文件，存于 ~/.skill-master/stash/；兼容 disable/enable/pop 别名）
 sm stash archify pptx

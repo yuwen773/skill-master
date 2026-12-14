@@ -168,9 +168,95 @@ export interface UpdateCheckResult {
   remoteSha?: string;
   remoteCommitDate?: string;
   remoteCommitMessage?: string;
+  staleDays?: number;
+  isStale?: boolean;
   localModified?: boolean;
   copiesCount?: number;
   error?: string;
+}
+
+export type RiskSeverity = "HIGH" | "MEDIUM" | "INFO";
+
+export interface IncrementalRiskFinding {
+  severity: RiskSeverity;
+  category:
+    | "new-script-file"
+    | "shell-pipe-exec"
+    | "credential-path"
+    | "external-network"
+    | "obfuscation"
+    | "prompt-injection";
+  file: string;
+  line?: number;
+  summary: string;
+  snippet: string;
+}
+
+export interface FileDiffEntry {
+  path: string;
+  status: "added" | "modified" | "removed" | "unchanged";
+  isScript: boolean;
+  isBinary: boolean;
+  addedLines: number;
+  removedLines: number;
+  hunks: string[];
+  truncated?: boolean;
+}
+
+export interface UpdateDiffPreview {
+  skill: string;
+  repo: string;
+  subpath: string;
+  channel: UpdateChannel;
+  trackUsed: "release" | "main";
+  localVersion?: string;
+  remoteVersion?: string;
+  remoteCommitSha: string;
+  remoteCommitDate?: string;
+  releaseUrl?: string;
+  releaseNotes?: string;
+  staleDays?: number;
+  localModified?: boolean;
+  summary: {
+    added: number;
+    modified: number;
+    removed: number;
+    unchanged: number;
+    totalAddedLines: number;
+    totalRemovedLines: number;
+    newScriptsCount: number;
+    riskHigh: number;
+    riskMedium: number;
+    riskInfo: number;
+  };
+  files: FileDiffEntry[];
+  risks: IncrementalRiskFinding[];
+}
+
+export interface SnapshotRecord {
+  id: string;
+  stamp: string;
+  skill: string;
+  createdAt: string;
+  snapshotPath: string;
+  originalPath?: string;
+  reason: "pre-update" | "pre-rollback" | "legacy";
+  repo?: string;
+  fromVersion?: string;
+  toVersion?: string;
+  contentHash?: string;
+  fileCount: number;
+}
+
+export interface RollbackResult {
+  snapshotId: string;
+  skill: string;
+  restored: boolean;
+  targetPath?: string;
+  safetySnapshotId?: string;
+  filesRestored: number;
+  preservedConfigs: string[];
+  message: string;
 }
 
 export interface ScanReport {

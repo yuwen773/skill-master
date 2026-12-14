@@ -207,6 +207,14 @@
           </div>
         </div>
         <div id="updates-list" class="update-cards"></div>
+
+        <div id="snapshots-section" class="snapshots-section">
+          <div class="section-bar">
+            <h3 class="group-heading" style="margin:0">回滚快照历史（升级与回滚前自动备份）</h3>
+            <span class="list-meta" id="snapshots-meta">共 0 条快照</span>
+          </div>
+          <div id="snapshots-list" class="doctor-cards"></div>
+        </div>
       </section>
 
       <!-- View 3: Health Doctor -->
@@ -266,6 +274,11 @@
       <div class="drawer-block" id="drawer-defects-block" hidden>
         <div class="block-label">健康提示</div>
         <div id="drawer-defects"></div>
+      </div>
+
+      <div class="drawer-block" id="drawer-snapshots-block" hidden>
+        <div class="block-label">历史快照与一键回滚</div>
+        <div id="drawer-snapshots"></div>
       </div>
 
       <div class="drawer-block">
@@ -343,6 +356,42 @@
         <div style="display:flex;gap:8px">
           <button type="button" id="discover-cancel" class="btn btn-secondary">取消</button>
           <button type="button" id="discover-confirm-btn" class="btn btn-primary" disabled>确认关联已选 (0)</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Update Diff & Incremental Risk Preview Modal -->
+  <dialog id="diff-dialog" class="modal modal-xl">
+    <div class="discover-modal-wrap">
+      <div class="modal-head-row">
+        <div>
+          <h3 id="diff-title">升级前文件 Diff 与增量风险预览</h3>
+          <div id="diff-sub-badges" class="drawer-badges" style="margin-top:6px"></div>
+        </div>
+        <button type="button" id="diff-close-x" class="icon-btn" title="关闭">✕</button>
+      </div>
+
+      <div id="diff-loading" class="discover-loading" hidden>
+        <div class="discover-spinner"></div>
+        <div>
+          <strong id="diff-loading-title">正在拉取远端文件并计算文件级 Diff 与增量风险...</strong>
+          <p class="modal-sub" style="margin:4px 0 0">只读预览，未写入任何本地文件。</p>
+        </div>
+      </div>
+
+      <div id="diff-content" class="diff-content" hidden>
+        <div id="diff-release-notes" class="confirm-changelog" hidden></div>
+        <div id="diff-summary" class="discover-summary"></div>
+        <div id="diff-risk-panel" class="risk-panel"></div>
+        <div id="diff-files" class="diff-files"></div>
+      </div>
+
+      <div class="modal-actions discover-footer">
+        <span id="diff-footer-hint" class="list-meta">升级前自动快照至 ~/.skill-master/snapshots/ 并保留私有配置</span>
+        <div style="display:flex;gap:8px">
+          <button type="button" id="diff-cancel" class="btn btn-secondary">关闭</button>
+          <button type="button" id="diff-apply-btn" class="btn btn-primary" disabled>确认安全升级</button>
         </div>
       </div>
     </div>
