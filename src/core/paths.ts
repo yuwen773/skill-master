@@ -15,6 +15,7 @@ export interface RuntimePaths {
   legacyStandbyManifestPath: string;
   snapshotsDir: string;
   registryPath: string;
+  telemetryCachePath: string;
 }
 
 export function getRuntimePaths(homeOverride?: string): RuntimePaths {
@@ -38,6 +39,7 @@ export function getRuntimePaths(homeOverride?: string): RuntimePaths {
     legacyStandbyManifestPath: path.join(stateDir, "standby-manifest.json"),
     snapshotsDir: path.join(stateDir, "snapshots"),
     registryPath: path.join(stateDir, "registry.json"),
+    telemetryCachePath: path.join(stateDir, "telemetry-cache.json"),
   };
 }
 

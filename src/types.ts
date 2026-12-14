@@ -128,6 +128,8 @@ export interface UnifiedSkill {
   defects: RuntimeDefect[];
   diff?: CrossAgentDiff;
   hits30d?: number;
+  sessions30d?: number;
+  hitsByAgent?: Partial<Record<AgentId, number>>;
   lastSeen?: string | null;
 }
 
@@ -276,8 +278,79 @@ export interface RollbackResult {
   message: string;
 }
 
+export interface SkillUsageStat {
+  skill: string;
+  hits30d: number;
+  sessions30d: number;
+  hitsByAgent: Partial<Record<AgentId, number>>;
+  lastSeen: string | null;
+}
+
+export interface TelemetrySummary {
+  updatedAt: string;
+  windowDays: number;
+  filesScanned: number;
+  filesCached: number;
+  durationMs: number;
+  bySkill: Record<string, SkillUsageStat>;
+}
+
+export interface RegistrySearchItem {
+  repo: string;
+  url: string;
+  skillId: string;
+  name: string;
+  provider: "skills-sh" | "skillhub" | "github";
+  installs?: number;
+  stars?: number;
+  description?: string;
+  descriptionZh?: string;
+  alreadyInstalled?: boolean;
+}
+
+export interface InstallOverlapWarning {
+  existingSkill: string;
+  kind: "exact-name" | "semantic-overlap";
+  similarity: number;
+  existingStatus: "active" | "stashed";
+  reason: string;
+}
+
+export interface InstallPreviewResult {
+  skillName: string;
+  repo: string;
+  subpath: string;
+  trackUsed: "release" | "main";
+  remoteVersion?: string;
+  remoteCommitSha: string;
+  remoteCommitDate?: string;
+  releaseUrl?: string;
+  description: string;
+  lineCount: number;
+  fileCount: number;
+  hasScripts: boolean;
+  scriptFiles: string[];
+  overlaps: InstallOverlapWarning[];
+  risks: IncrementalRiskFinding[];
+  lintWarnings: string[];
+  markdownPreview: string;
+}
+
+export interface InstallApplyResult {
+  skillName: string;
+  installed: boolean;
+  repo: string;
+  subpath: string;
+  canonicalDir?: string;
+  linkedAgents: AgentId[];
+  filesWritten: number;
+  remoteVersion?: string;
+  message: string;
+}
+
 export interface ScanReport {
   scannedAt: string;
+  telemetryUpdatedAt?: string | null;
   summary: {
     totalUnique: number;
     activeUnique: number;

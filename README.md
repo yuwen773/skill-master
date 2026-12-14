@@ -44,6 +44,13 @@ sm update --all
 sm snapshots
 sm rollback <snapshot-id>
 
+# 纯本地 30 天调用热力统计（Local Zest，增量缓存，零上传）
+sm telemetry
+
+# 克制精准安装（默认只读预检：防重叠预警 + 增量风险扫描；加 --yes 确认单源 Junction 安装）
+sm install anthropics/skills --name pdf --agent agents,claude
+sm install anthropics/skills --name pdf --agent agents,claude --yes
+
 # 暂存 / 取出启用技能（像 git stash 一样不删文件，存于 ~/.skill-master/stash/；兼容 disable/enable/pop 别名）
 sm stash archify pptx
 sm unstash archify pptx

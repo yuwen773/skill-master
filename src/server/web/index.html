@@ -55,6 +55,12 @@
           <span class="nav-text">健康体检</span>
           <span class="nav-count warn" id="nav-count-defects" hidden>0</span>
         </button>
+        <button class="nav-item" data-view="install">
+          <span class="nav-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          </span>
+          <span class="nav-text">精准安装 (预检)</span>
+        </button>
       </div>
 
       <div class="nav-section">
@@ -101,6 +107,9 @@
           <p id="page-desc" class="page-desc">把平时用不上的技能关闭开关即可暂停，让你的 AI 工具列表更清爽。</p>
         </div>
         <div class="header-actions">
+          <button id="btn-refresh-telemetry" class="btn btn-secondary" title="纯本地扫描近 30 天 Claude / Codex / Antigravity 会话日志，不上传任何数据">
+            <span id="btn-telemetry-text">扫描 30 天调用</span>
+          </button>
           <button id="btn-refresh" class="btn btn-secondary">重新扫描</button>
           <button id="btn-check-updates" class="btn btn-primary">
             <span id="btn-check-text">检查全部更新</span>
@@ -165,11 +174,14 @@
             <button class="seg-btn" data-filter="stashed" title="已收进 Stash 暂存柜，不删文件，随时取出">已暂存 (Stash)</button>
             <button class="seg-btn" data-filter="auto" title="模型可根据 description 自动调用">auto 自动</button>
             <button class="seg-btn" data-filter="slash-only" title="声明了 disable-model-invocation: true，仅手动 /命令触发">/slash 手动</button>
+            <button class="seg-btn" data-filter="cold" title="近 30 天在本地各 Agent 日志中调用为 0 的已启用技能" hidden>30天零调用</button>
             <button class="seg-btn" data-filter="untracked" title="尚未关联上游 GitHub 仓库">Untracked 无源</button>
           </div>
           <select id="sort-select" class="select-input" title="排序方式">
             <option value="active-first">已启用优先</option>
             <option value="stashed-first">已暂存优先</option>
+            <option value="hits-desc">30天调用高→低</option>
+            <option value="hits-asc">30天调用低→高</option>
             <option value="name">按名称 A-Z</option>
           </select>
           <div class="segmented" id="group-mode-toggle" title="切换按套件聚合展示或平铺列表">
@@ -184,6 +196,7 @@
             <span>全选当前列表</span>
           </label>
           <div style="display:flex;align-items:center;gap:10px">
+            <button id="btn-stash-all-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部零调用</button>
             <button id="btn-discover-batch" class="btn btn-secondary btn-sm" hidden>批量查找未关联 (0)</button>
             <button id="btn-restore-all-stashed" class="btn btn-ok btn-sm" hidden>一键取出全部已暂存</button>
             <span class="list-meta" id="list-meta">共 0 个技能 · 点击技能名称可查看详情或按工具单独开关</span>
@@ -241,6 +254,29 @@
         <h3 class="group-heading">多个 AI 工具里重复安装的技能</h3>
         <div id="diffs-list" class="doctor-cards"></div>
       </section>
+
+      <!-- View 4: Restrained Precision Install -->
+      <section id="view-install" class="view-section" hidden>
+        <div class="banner-card">
+          <div>
+            <h3>克制精准安装（先预检，再单源分发）</h3>
+            <p>支持搜索 <code>skills.sh</code> / <code>SkillHub</code> 或直接粘贴 GitHub 仓库链接。安装前强制执行<strong>本地防重叠检测 + 增量风险扫描 + 说明书预览</strong>，确认后以单源物理目录 + Junction 分发到所选 Agent，并天生自带 Release 更新追踪。</p>
+          </div>
+        </div>
+
+        <form id="install-search-form" class="controls-bar" style="margin-top:14px">
+          <div class="search-box" style="flex:1">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="install-search-input" type="search" placeholder="输入关键词（如 pdf、code-review）或直接粘贴 GitHub owner/repo / URL..." />
+          </div>
+          <button type="submit" id="install-search-btn" class="btn btn-primary">检索候选</button>
+        </form>
+
+        <div id="install-search-warnings" class="detect-status warn" hidden style="margin-bottom:10px"></div>
+        <div id="install-search-results" class="doctor-cards">
+          <div class="empty-state">输入你想找的工作流关键词，或直接粘贴 GitHub 仓库链接。我们不鼓动盲目囤积技能，每个候选都必须经过本地重叠与风险预检才允许安装。</div>
+        </div>
+      </section>
     </div>
   </div>
 
@@ -268,6 +304,11 @@
       <div class="drawer-block">
         <div class="block-label">这个技能是做什么的</div>
         <p id="drawer-desc" class="drawer-desc">-</p>
+      </div>
+
+      <div class="drawer-block" id="drawer-telemetry-block" hidden>
+        <div class="block-label">近 30 天本地调用热力（纯本机日志，零上传）</div>
+        <div id="drawer-telemetry" class="source-box"></div>
       </div>
 
       <div class="drawer-block">
@@ -406,6 +447,56 @@
         <div style="display:flex;gap:8px">
           <button type="button" id="diff-cancel" class="btn btn-secondary">关闭</button>
           <button type="button" id="diff-apply-btn" class="btn btn-primary" disabled>确认安全升级</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Pre-Install Gate & Single-Source Junction Install Modal -->
+  <dialog id="install-preview-dialog" class="modal modal-xl">
+    <div class="discover-modal-wrap">
+      <div class="modal-head-row">
+        <div>
+          <h3 id="inst-prev-title">安装前预检与单源分发</h3>
+          <div id="inst-prev-badges" class="drawer-badges" style="margin-top:6px"></div>
+        </div>
+        <button type="button" id="inst-prev-close-x" class="icon-btn" title="关闭">✕</button>
+      </div>
+
+      <div id="inst-prev-loading" class="discover-loading" hidden>
+        <div class="discover-spinner"></div>
+        <div>
+          <strong>正在拉取远端 SKILL.md 并执行本地防重叠与增量风险预检...</strong>
+          <p class="modal-sub" style="margin:4px 0 0">只读预检，未写入任何本地文件。</p>
+        </div>
+      </div>
+
+      <div id="inst-prev-content" class="diff-content" hidden>
+        <div id="inst-prev-overlaps" class="risk-panel"></div>
+        <div id="inst-prev-risks" class="risk-panel"></div>
+        <div id="inst-prev-lints" class="risk-panel"></div>
+
+        <div class="agent-pick-box">
+          <div class="block-label" style="margin-bottom:8px">选择要分发到的 AI 工具（单源物理目录 + Junction，零重复副本）</div>
+          <div class="agent-pick-grid" id="inst-agent-checks">
+            <label class="agent-check-chip"><input type="checkbox" value="agents" checked /> 通用 / Antigravity</label>
+            <label class="agent-check-chip"><input type="checkbox" value="claude" /> Claude Code</label>
+            <label class="agent-check-chip"><input type="checkbox" value="codex" /> Codex</label>
+            <label class="agent-check-chip"><input type="checkbox" value="gemini" /> Gemini CLI</label>
+          </div>
+        </div>
+
+        <details class="diff-file-card" style="margin-top:10px">
+          <summary><strong>查看 SKILL.md 原文预览</strong><span id="inst-prev-lines" style="color:var(--muted)"></span></summary>
+          <pre id="inst-prev-md" class="md-preview" style="border:none;border-radius:0;max-height:240px"></pre>
+        </details>
+      </div>
+
+      <div class="modal-actions discover-footer">
+        <span class="list-meta">安装后自动写入 GitHub Release 溯源绑定，随时可一键 Stash 暂存</span>
+        <div style="display:flex;gap:8px">
+          <button type="button" id="inst-prev-cancel" class="btn btn-secondary">取消</button>
+          <button type="button" id="inst-prev-confirm" class="btn btn-primary" disabled>确认单源安装</button>
         </div>
       </div>
     </div>

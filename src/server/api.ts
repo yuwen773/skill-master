@@ -7,11 +7,17 @@ import { previewSkillUpdate } from "../core/diff-preview.js";
 import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
 import { fixSafeLintDefect } from "../core/doctor.js";
 import { computeSkillContentHash } from "../core/hash.js";
+import {
+  installSkillFromGitHub,
+  previewSkillInstall,
+  searchUpstreamRegistries,
+} from "../core/installer.js";
 import type { RuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
 import { listSnapshots, rollbackSkillSnapshot } from "../core/snapshots.js";
 import { bindUserSource, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
 import { stashSkill, unstashSkill } from "../core/stash.js";
+import { refreshLocalTelemetry } from "../core/telemetry.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -303,6 +309,58 @@ export async function startWebServer(
         const skill = reqUrl.searchParams.get("skill")?.trim() || undefined;
         const snapshots = listSnapshots(paths, skill);
         sendJson(res, 200, { ok: true, snapshots });
+        return;
+      }
+
+      if (pathname === "/api/telemetry" && method === "POST") {
+        const body = await readJsonBody(req);
+        const windowDays =
+          typeof body.windowDays === "number" && body.windowDays > 0 ? Math.min(365, body.windowDays) : 30;
+        const summary = await refreshLocalTelemetry(paths, { windowDays });
+        sendJson(res, 200, { ok: true, summary, report: scanWorkspace(paths) });
+        return;
+      }
+
+      if (pathname === "/api/registry-search" && method === "POST") {
+        const body = await readJsonBody(req);
+        const query = String(body.query ?? "").trim();
+        const report = scanWorkspace(paths);
+        const installed = new Set(report.skills.map((s) => s.name.toLowerCase()));
+        const result = await searchUpstreamRegistries(query, installed);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (pathname === "/api/install-preview" && method === "POST") {
+        const body = await readJsonBody(req);
+        const repo = String(body.repo ?? "").trim();
+        const skillName = typeof body.skillName === "string" ? body.skillName.trim() : undefined;
+        const subpath = typeof body.subpath === "string" ? body.subpath.trim() : undefined;
+        const report = scanWorkspace(paths);
+        const preview = await previewSkillInstall(repo, skillName, report.skills, subpath || undefined);
+        sendJson(res, 200, { ok: true, preview });
+        return;
+      }
+
+      if (pathname === "/api/install" && method === "POST") {
+        const body = await readJsonBody(req);
+        const repo = String(body.repo ?? "").trim();
+        const skillName = String(body.skillName ?? "").trim();
+        const subpath = typeof body.subpath === "string" ? body.subpath.trim() : undefined;
+        const agents = Array.isArray(body.agents) ? (body.agents as AgentId[]) : undefined;
+        const overwrite = Boolean(body.overwrite);
+        const result = await installSkillFromGitHub(paths, {
+          repo,
+          skillName,
+          subpath,
+          agents,
+          overwrite,
+        });
+        if (!result.installed) {
+          sendJson(res, 400, { ok: false, error: result.message, result });
+          return;
+        }
+        sendJson(res, 200, { ok: true, result, report: scanWorkspace(paths) });
         return;
       }
 

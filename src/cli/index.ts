@@ -14,11 +14,13 @@ import type { AgentId, UpdateChannel } from "../types.js";
 import { previewSkillUpdate } from "../core/diff-preview.js";
 import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
 import { computeSkillContentHash } from "../core/hash.js";
+import { installSkillFromGitHub, previewSkillInstall } from "../core/installer.js";
 import { ALL_AGENTS, getRuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
 import { listSnapshots, rollbackSkillSnapshot } from "../core/snapshots.js";
 import { bindUserSource, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
 import { stashSkill, unstashSkill } from "../core/stash.js";
+import { refreshLocalTelemetry } from "../core/telemetry.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
 import { startWebServer } from "../server/api.js";
 
@@ -105,6 +107,12 @@ Usage:
 
   skill-master rollback <snapshot-id>
       Safely restore a skill from a snapshot (creates a pre-rollback safety backup)
+
+  skill-master telemetry [--days 30] [--json] (alias: usage)
+      Scan local Claude/Codex/Antigravity logs (100% local, incremental cache) for 30d skill hits
+
+  skill-master install <owner/repo|url> [--name skill] [--subpath dir] [--agent agents,claude] [--yes]
+      Pre-flight overlap & risk preview; pass --yes to confirm single-source Junction install
 `.trim());
 }
 
@@ -635,6 +643,119 @@ async function main(): Promise<void> {
       if (res.preservedConfigs.length > 0) {
         console.log(`           preserved local configs: ${res.preservedConfigs.join(", ")}`);
       }
+      return;
+    }
+
+    case "telemetry":
+    case "usage": {
+      const days = typeof flags.days === "string" ? Math.max(1, Number(flags.days) || 30) : 30;
+      const summary = await refreshLocalTelemetry(paths, { windowDays: days });
+      const report = scanWorkspace(paths);
+      if (asJson) {
+        console.log(JSON.stringify({ summary, skills: report.skills.map((s) => ({ name: s.name, active: s.activeAgents.length > 0, hits30d: s.hits30d ?? 0, sessions30d: s.sessions30d ?? 0, hitsByAgent: s.hitsByAgent ?? {}, lastSeen: s.lastSeen ?? null })) }, null, 2));
+        return;
+      }
+      console.log(
+        `\n=== Local Usage Telemetry (last ${summary.windowDays}d · 100% local · ${summary.durationMs}ms) ===`
+      );
+      console.log(
+        `Session logs: ${summary.filesScanned} newly scanned, ${summary.filesCached} served from incremental cache`
+      );
+
+      const activeSkills = report.skills.filter((s) => s.activeAgents.length > 0);
+      const hot = activeSkills
+        .filter((s) => (s.hits30d ?? 0) > 0)
+        .sort((a, b) => (b.hits30d ?? 0) - (a.hits30d ?? 0));
+      const cold = activeSkills.filter((s) => (s.hits30d ?? 0) === 0);
+
+      console.log(`\nActive skills: ${hot.length} used in ${days}d | ${cold.length} with 0 hits`);
+      if (hot.length > 0) {
+        console.log("\n--- Top Used Skills ---");
+        for (const s of hot.slice(0, 20)) {
+          const agents = Object.entries(s.hitsByAgent ?? {})
+            .map(([a, n]) => `${a}:${n}`)
+            .join(", ");
+          const last = s.lastSeen ? s.lastSeen.slice(0, 10) : "-";
+          console.log(
+            `  ${s.name.padEnd(30)} ${String(s.hits30d).padStart(4)} hits (${String(s.sessions30d ?? 0).padStart(2)} sessions)  last=${last}  [${agents}]`
+          );
+        }
+      }
+      if (cold.length > 0) {
+        console.log(`\n--- 0-Hit Active Skills (${cold.length}) — candidates to Stash ---`);
+        console.log(`  ${cold.map((s) => s.name).join(", ")}`);
+        console.log(`  Tip: sm stash <name...> to declutter without deleting files.`);
+      }
+      return;
+    }
+
+    case "install": {
+      const [repoArg] = rest;
+      if (!repoArg) {
+        console.error(
+          "Usage: skill-master install <owner/repo|url> [--name skill] [--subpath dir] [--agent agents,claude] [--yes] [--overwrite]"
+        );
+        process.exitCode = 1;
+        return;
+      }
+      const report = scanWorkspace(paths);
+      const nameHint = typeof flags.name === "string" ? flags.name : undefined;
+      const subpathHint = typeof flags.subpath === "string" ? flags.subpath : undefined;
+      const agents = parseAgentsFlag(flags.agent) ?? ["agents"];
+      const confirmed = Boolean(flags.yes);
+      const overwrite = Boolean(flags.overwrite);
+
+      const preview = await previewSkillInstall(repoArg, nameHint, report.skills, subpathHint);
+      if (asJson && !confirmed) {
+        console.log(JSON.stringify(preview, null, 2));
+        return;
+      }
+
+      console.log(
+        `\n=== Pre-Install Gate: ${preview.skillName} (${preview.repo}${preview.subpath ? "/" + preview.subpath : ""}) ===`
+      );
+      console.log(
+        `Track: ${preview.trackUsed} (${preview.remoteVersion ?? preview.remoteCommitSha}) | Files: ${preview.fileCount} | Lines: ${preview.lineCount} | Type: ${preview.hasScripts ? `Scripted (${preview.scriptFiles.length})` : "Doc-only SOP"}`
+      );
+      if (preview.overlaps.length > 0) {
+        console.log("\n--- Local Overlap Warnings ---");
+        for (const o of preview.overlaps) {
+          console.log(`  [OVERLAP] ${o.reason}`);
+        }
+      }
+      if (preview.risks.length > 0) {
+        console.log("\n--- Risk Highlights ---");
+        for (const r of preview.risks) {
+          console.log(`  [${r.severity}] ${r.file} — ${r.summary}`);
+        }
+      } else {
+        console.log("[SAFE] Zero risk findings.");
+      }
+      if (preview.lintWarnings.length > 0) {
+        console.log("\n--- Pre-Flight Lint Warnings ---");
+        for (const w of preview.lintWarnings) console.log(`  [LINT] ${w}`);
+      }
+
+      if (!confirmed) {
+        console.log(
+          `\nPreview only (nothing written). To install to [${agents.join(", ")}] via single-source Junction, re-run with --yes.`
+        );
+        return;
+      }
+
+      const res = await installSkillFromGitHub(paths, {
+        repo: preview.repo,
+        skillName: preview.skillName,
+        subpath: preview.subpath,
+        agents,
+        overwrite,
+      });
+      if (!res.installed) {
+        console.error(`[BLOCKED] ${res.message}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`\n[INSTALLED] ${res.message}`);
       return;
     }
 

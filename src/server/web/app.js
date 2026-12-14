@@ -47,7 +47,11 @@ const VIEW_META = {
   },
   doctor: {
     title: "健康体检",
-    desc: "用直白的方式告诉你哪些技能缺配套软件、路径失效，或存在多份重复版本。",
+    desc: "用直白的方式告诉你哪些技能缺配套软件、路径失效，或存在跨宿主兼容与静默失败隐患。",
+  },
+  install: {
+    title: "精准安装 (预检)",
+    desc: "先做本地防重叠预警与增量风险扫描，再单源 Junction 分发并自动绑定上游追踪。",
   },
 };
 
@@ -165,6 +169,20 @@ function renderSidebarAndKpis() {
   if (untrackedChip) {
     untrackedChip.textContent = unboundCount > 0 ? `未关联 (${unboundCount})` : "未关联源";
   }
+
+  const hasTelemetry = Boolean(state.report.telemetryUpdatedAt);
+  const coldActive = state.report.skills.filter(
+    (sk) => sk.activeAgents.length > 0 && (sk.hits30d ?? 0) === 0
+  );
+  const coldChip = document.querySelector('#status-filters .seg-btn[data-filter="cold"]');
+  if (coldChip) {
+    coldChip.hidden = !hasTelemetry;
+    coldChip.textContent = `30天零调用 (${coldActive.length})`;
+  }
+  const telBtnText = $("#btn-telemetry-text");
+  if (telBtnText && !$("#btn-refresh-telemetry").disabled) {
+    telBtnText.textContent = hasTelemetry ? "刷新 30 天调用" : "扫描 30 天调用";
+  }
   const batchDiscBtn = $("#btn-discover-batch");
   if (batchDiscBtn) {
     batchDiscBtn.hidden = unboundCount === 0;
@@ -227,6 +245,7 @@ function getFilteredSkills() {
     if (state.filter === "stashed" && !isStashedInScope) return false;
     if (state.filter === "auto" && (sk.visibility !== "auto" || !isActiveInScope)) return false;
     if (state.filter === "slash-only" && sk.visibility !== "slash-only") return false;
+    if (state.filter === "cold" && (!isActiveInScope || (sk.hits30d ?? 0) > 0)) return false;
     if (state.filter === "untracked" && !needsBinding(sk)) return false;
 
     if (q) {
@@ -240,6 +259,10 @@ function getFilteredSkills() {
     list.sort((a, b) => (b.activeAgents.length > 0 ? 1 : 0) - (a.activeAgents.length > 0 ? 1 : 0) || a.name.localeCompare(b.name));
   } else if (state.sort === "stashed-first") {
     list.sort((a, b) => (b.stashedAgents.length > 0 ? 1 : 0) - (a.stashedAgents.length > 0 ? 1 : 0) || a.name.localeCompare(b.name));
+  } else if (state.sort === "hits-desc") {
+    list.sort((a, b) => (b.hits30d ?? -1) - (a.hits30d ?? -1) || a.name.localeCompare(b.name));
+  } else if (state.sort === "hits-asc") {
+    list.sort((a, b) => (a.hits30d ?? 999999) - (b.hits30d ?? 999999) || a.name.localeCompare(b.name));
   } else {
     list.sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -288,6 +311,13 @@ function renderSingleSkillRow(sk) {
     ? `<span class="pill warn" title="包含 ${sk.scriptFiles.length} 个可执行脚本，运行时继承宿主终端权限">含脚本 · ${sk.scriptFiles.length}</span>`
     : `<span class="pill" title="纯 Markdown 文档规范，不含可执行脚本">纯文档</span>`;
 
+  const usageBadge =
+    typeof sk.hits30d === "number"
+      ? sk.hits30d > 0
+        ? `<span class="pill usage-hot" title="近 30 天跨 Agent 实际触发 ${sk.hits30d} 次（${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）">30天 ${sk.hits30d}次</span>`
+        : `<span class="pill usage-cold" title="近 30 天本地会话日志中 0 次调用，可考虑收进 Stash 暂存柜">30天 0次</span>`
+      : "";
+
   const defectBadge =
     sk.defects.length > 0
       ? `<span class="pill ${sk.defects.some((d) => d.severity === "HIGH") ? "danger" : "warn"}">体检 ${sk.defects.length}</span>`
@@ -313,6 +343,7 @@ function renderSingleSkillRow(sk) {
           <span class="skill-title">${esc(sk.name)}</span>
           ${triggerBadge}
           ${capBadge}
+          ${usageBadge}
           ${updBadge}
           ${defectBadge}
         </div>
@@ -340,6 +371,19 @@ function renderSkillsList() {
   const allStashedNames = state.report.skills.filter((s) => s.stashedAgents.length > 0).map((s) => s.name);
   const restoreAllBtn = $("#btn-restore-all-stashed");
   restoreAllBtn.hidden = !(state.filter === "stashed" && allStashedNames.length > 0);
+
+  const coldActiveNames = state.report.skills
+    .filter((s) => s.activeAgents.length > 0 && (s.hits30d ?? 0) === 0)
+    .map((s) => s.name);
+  const stashColdBtn = $("#btn-stash-all-cold");
+  if (stashColdBtn) {
+    stashColdBtn.hidden = !(
+      state.report.telemetryUpdatedAt &&
+      state.filter === "cold" &&
+      coldActiveNames.length > 0
+    );
+    stashColdBtn.textContent = `一键暂存全部零调用 (${coldActiveNames.length})`;
+  }
 
   if (rows.length === 0) {
     container.innerHTML = `<div class="empty-state">没有找到符合条件的技能，试试清空搜索词或切换上方筛选标签。</div>`;
@@ -825,6 +869,25 @@ async function openDrawer(skillName) {
     `;
     $("#drawer-desc").textContent = sk.description || "该技能未填写简介，可阅读下方原文了解用途。";
 
+    // Drawer telemetry block
+    const telBlock = $("#drawer-telemetry-block");
+    if (typeof sk.hits30d === "number") {
+      telBlock.hidden = false;
+      const byAgentStr = Object.entries(sk.hitsByAgent ?? {})
+        .map(([a, n]) => `${AGENT_LABELS[a] ?? a}: ${n} 次`)
+        .join(" · ");
+      const lastStr = sk.lastSeen ? sk.lastSeen.slice(0, 10) : "近 30 天无记录";
+      $("#drawer-telemetry").innerHTML = `
+        <div>
+          <strong>${sk.hits30d} 次调用（${sk.sessions30d ?? 0} 个会话）</strong><br/>
+          <span style="color:var(--muted)">最近使用：${esc(lastStr)}${byAgentStr ? " · " + esc(byAgentStr) : ""}</span>
+        </div>
+        ${sk.hits30d === 0 && sk.activeAgents.length > 0 ? `<button class="btn btn-warn btn-sm" data-toggle-skill="${esc(sk.name)}" data-currently-on="true">收进 Stash</button>` : ""}
+      `;
+    } else {
+      telBlock.hidden = true;
+    }
+
     // Per-agent independent switches
     const byAgent = new Map();
     for (const inst of sk.instances) {
@@ -1050,6 +1113,7 @@ function switchView(viewName) {
   $("#view-skills").hidden = !showSkillsPanel;
   $("#view-updates").hidden = viewName !== "updates";
   $("#view-doctor").hidden = viewName !== "doctor";
+  $("#view-install").hidden = viewName !== "install";
   $("#page-title").textContent = VIEW_META[viewName].title;
   $("#page-desc").textContent = VIEW_META[viewName].desc;
 
@@ -1629,6 +1693,242 @@ async function runRollbackSnapshot(snapshotId, skillName) {
   }
 }
 
+async function runRefreshTelemetry() {
+  const btn = $("#btn-refresh-telemetry");
+  const txt = $("#btn-telemetry-text");
+  btn.disabled = true;
+  txt.textContent = "扫描本机日志中...";
+  try {
+    const data = await api("/api/telemetry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ windowDays: 30 }),
+    });
+    state.report = data.report;
+    renderAll();
+    const s = data.summary;
+    const coldCount = state.report.skills.filter(
+      (sk) => sk.activeAgents.length > 0 && (sk.hits30d ?? 0) === 0
+    ).length;
+    showToast(
+      `30 天调用统计完成（新扫 ${s.filesScanned} / 缓存 ${s.filesCached} 个日志，耗时 ${s.durationMs}ms）：发现 ${coldCount} 个已启用技能零调用`
+    );
+  } catch (err) {
+    showToast(`调用统计失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    txt.textContent = state.report?.telemetryUpdatedAt ? "刷新 30 天调用" : "扫描 30 天调用";
+  }
+}
+
+const installPreviewState = {
+  preview: null,
+  hasExactOverlap: false,
+};
+
+async function runInstallSearch(e) {
+  e.preventDefault();
+  const q = $("#install-search-input").value.trim();
+  if (!q) return;
+  const btn = $("#install-search-btn");
+  const warnEl = $("#install-search-warnings");
+  const listEl = $("#install-search-results");
+  btn.disabled = true;
+  btn.textContent = "检索中...";
+  warnEl.hidden = true;
+  listEl.innerHTML = `<div class="empty-state">正在查询 skills.sh / SkillHub / GitHub...</div>`;
+  try {
+    const data = await api("/api/registry-search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: q }),
+    });
+    if (data.warnings?.length > 0) {
+      warnEl.textContent = data.warnings.join(" · ");
+      warnEl.hidden = false;
+    }
+    const items = data.items || [];
+    if (items.length === 0) {
+      listEl.innerHTML = `<div class="empty-state">未找到匹配项，试试更换关键词或直接粘贴 GitHub <code>owner/repo</code> 地址。</div>`;
+      return;
+    }
+    listEl.innerHTML = items
+      .map((item) => {
+        const pop =
+          typeof item.installs === "number"
+            ? `<span class="pill">${item.installs.toLocaleString("en-US")} 安装</span>`
+            : typeof item.stars === "number"
+              ? `<span class="pill">★ ${item.stars}</span>`
+              : "";
+        const installedPill = item.alreadyInstalled ? `<span class="pill tool-on">本机已装</span>` : "";
+        const desc = item.descriptionZh || item.description || "";
+        return `
+          <div class="item-card">
+            <div class="item-card-body">
+              <div class="item-card-title">
+                <span style="font-family:var(--font-mono)">${esc(item.skillId)}</span>
+                <span class="pill">${esc(item.provider)}</span>
+                ${pop}
+                ${installedPill}
+              </div>
+              <p class="item-card-sub">
+                仓库：<a href="${esc(item.url)}" target="_blank" rel="noreferrer" style="color:var(--accent)">${esc(item.repo)} ↗</a>
+                ${desc ? " · " + esc(desc) : ""}
+              </p>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" data-open-install-preview="${esc(item.repo)}" data-preview-skill="${esc(item.skillId)}">预检并安装</button>
+          </div>
+        `;
+      })
+      .join("");
+  } catch (err) {
+    listEl.innerHTML = `<div class="empty-state">检索失败：${esc(err.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "检索候选";
+  }
+}
+
+async function openInstallPreviewModal(repo, skillName) {
+  installPreviewState.preview = null;
+  installPreviewState.hasExactOverlap = false;
+  const dlg = $("#install-preview-dialog");
+  $("#inst-prev-title").textContent = `安装前预检 · ${skillName || repo}`;
+  $("#inst-prev-badges").innerHTML = "";
+  $("#inst-prev-content").hidden = true;
+  $("#inst-prev-loading").hidden = false;
+  const confirmBtn = $("#inst-prev-confirm");
+  confirmBtn.disabled = true;
+  confirmBtn.className = "btn btn-primary";
+  confirmBtn.textContent = "确认单源安装";
+  dlg.showModal();
+
+  try {
+    const data = await api("/api/install-preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repo, skillName }),
+    });
+    const p = data.preview;
+    installPreviewState.preview = p;
+    installPreviewState.hasExactOverlap = (p.overlaps || []).some((o) => o.kind === "exact-name");
+
+    $("#inst-prev-title").textContent = `安装前预检 · ${p.skillName}`;
+    $("#inst-prev-badges").innerHTML = `
+      <span class="pill" style="font-family:var(--font-mono)">${esc(p.repo)}${p.subpath ? "/" + esc(p.subpath) : ""}</span>
+      <span class="pill trigger-auto">${p.trackUsed === "release" ? "Release 正式版" : "main 分支"}</span>
+      <span class="pill" style="font-family:var(--font-mono)">${esc(p.remoteVersion ?? p.remoteCommitSha)}</span>
+      <span class="pill ${p.hasScripts ? "warn" : ""}">${p.hasScripts ? `含可执行脚本 (${p.scriptFiles.length})` : "纯文档 SOP"}</span>
+      <span class="pill">${p.fileCount} 文件 · ${p.lineCount} 行</span>
+    `;
+
+    // Overlaps panel
+    const ovEl = $("#inst-prev-overlaps");
+    if (p.overlaps?.length > 0) {
+      ovEl.innerHTML = p.overlaps
+        .map(
+          (o) => `
+            <div class="risk-card ${o.kind === "exact-name" ? "risk-high" : "risk-medium"}">
+              <div class="risk-card-head">
+                <span class="pill ${o.kind === "exact-name" ? "danger" : "warn"}">${o.kind === "exact-name" ? "同名冲突" : "本地重叠预警"}</span>
+                <span>${esc(o.reason)}</span>
+              </div>
+            </div>
+          `
+        )
+        .join("");
+    } else {
+      ovEl.innerHTML = `<div class="risk-safe-banner">✅ <strong>防重叠检查通过：</strong>与你当前已安装的技能库无明显同名或功能重叠。</div>`;
+    }
+
+    // Risk panel
+    const rkEl = $("#inst-prev-risks");
+    if (p.risks?.length > 0) {
+      rkEl.innerHTML = p.risks
+        .map((r) => {
+          const cls = r.severity === "HIGH" ? "risk-high" : r.severity === "MEDIUM" ? "risk-medium" : "";
+          const bCls = r.severity === "HIGH" ? "pill danger" : r.severity === "MEDIUM" ? "pill warn" : "pill";
+          return `
+            <div class="risk-card ${cls}">
+              <div class="risk-card-head">
+                <span class="${bCls}">${esc(r.severity)}</span>
+                <span style="font-family:var(--font-mono)">${esc(r.file)}</span>
+                <span>${esc(r.summary)}</span>
+              </div>
+              <pre class="risk-card-code">${esc(r.snippet)}</pre>
+            </div>
+          `;
+        })
+        .join("");
+    } else {
+      rkEl.innerHTML = `<div class="risk-safe-banner">✅ <strong>静态增量风险预检通过：</strong>未发现高危命令、敏感凭据引用或可疑脚本模式。</div>`;
+    }
+
+    // Lint panel
+    const lnEl = $("#inst-prev-lints");
+    if (p.lintWarnings?.length > 0) {
+      lnEl.innerHTML = p.lintWarnings
+        .map((w) => `<div class="risk-card risk-medium"><div class="risk-card-head"><span class="pill warn">兼容提示</span><span>${esc(w)}</span></div></div>`)
+        .join("");
+    } else {
+      lnEl.innerHTML = "";
+    }
+
+    $("#inst-prev-lines").textContent = `${p.lineCount} 行`;
+    $("#inst-prev-md").textContent = p.markdownPreview || "(无 SKILL.md 内容)";
+
+    if (installPreviewState.hasExactOverlap) {
+      confirmBtn.className = "btn btn-danger";
+      confirmBtn.textContent = "先备份并覆盖安装";
+    }
+    confirmBtn.disabled = false;
+    $("#inst-prev-loading").hidden = true;
+    $("#inst-prev-content").hidden = false;
+  } catch (err) {
+    $("#inst-prev-loading").hidden = true;
+    $("#inst-prev-content").hidden = false;
+    $("#inst-prev-overlaps").innerHTML = `<div class="empty-state">预检失败：${esc(err.message)}</div>`;
+    $("#inst-prev-risks").innerHTML = "";
+    $("#inst-prev-lints").innerHTML = "";
+  }
+}
+
+async function confirmInstallFromPreview() {
+  const p = installPreviewState.preview;
+  if (!p) return;
+  const agents = Array.from(document.querySelectorAll("#inst-agent-checks input:checked")).map(
+    (el) => el.value
+  );
+  if (agents.length === 0) {
+    showToast("请至少选择一个目标 AI 工具");
+    return;
+  }
+  const btn = $("#inst-prev-confirm");
+  btn.disabled = true;
+  btn.textContent = "正在单源安装...";
+  try {
+    const data = await api("/api/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        repo: p.repo,
+        skillName: p.skillName,
+        subpath: p.subpath,
+        agents,
+        overwrite: installPreviewState.hasExactOverlap,
+      }),
+    });
+    state.report = data.report;
+    $("#install-preview-dialog").close();
+    renderAll();
+    showToast(data.result?.message || `已安全安装「${p.skillName}」`);
+  } catch (err) {
+    showToast(`安装失败：${err.message}`);
+    btn.disabled = false;
+    btn.textContent = installPreviewState.hasExactOverlap ? "先备份并覆盖安装" : "确认单源安装";
+  }
+}
+
 function openBindModal(name, repo, subpath, autoDiscover = false) {
   resetBindDetectUI();
   $("#bind-skill-name").textContent = name;
@@ -1798,6 +2098,13 @@ document.addEventListener("click", (e) => {
   const drawerTrigger = e.target.closest("[data-open-drawer]");
   if (drawerTrigger) {
     openDrawer(drawerTrigger.dataset.openDrawer);
+    return;
+  }
+
+  const openInst = e.target.closest("[data-open-install-preview]");
+  if (openInst) {
+    e.stopPropagation();
+    openInstallPreviewModal(openInst.dataset.openInstallPreview, openInst.dataset.previewSkill);
     return;
   }
 
@@ -2024,6 +2331,26 @@ $("#drawer-backdrop").addEventListener("click", closeDrawer);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && state.drawerSkill) closeDrawer();
 });
+
+$("#btn-refresh-telemetry").addEventListener("click", runRefreshTelemetry);
+$("#btn-stash-all-cold").addEventListener("click", async () => {
+  const names = state.report.skills
+    .filter((s) => s.activeAgents.length > 0 && (s.hits30d ?? 0) === 0)
+    .map((s) => s.name);
+  if (names.length === 0) return;
+  const ok = await confirmAction({
+    title: `确认一键暂存全部 ${names.length} 个近 30 天零调用技能？`,
+    desc: "它们将安全移入 ~/.skill-master/stash/ 暂存柜（不删文件），帮你降低 Agent 隐式路由噪音，随时可一键取出。",
+    items: names,
+    note: "提示：可先在列表取消不想暂存的技能，或后续随时在「暂存柜 (Stash)」页一键恢复。",
+    okText: `确认暂存 (${names.length})`,
+  });
+  if (ok) toggleSkills("stash", names);
+});
+$("#install-search-form").addEventListener("submit", runInstallSearch);
+$("#inst-prev-cancel").addEventListener("click", () => $("#install-preview-dialog").close());
+$("#inst-prev-close-x").addEventListener("click", () => $("#install-preview-dialog").close());
+$("#inst-prev-confirm").addEventListener("click", confirmInstallFromPreview);
 
 $("#btn-refresh").addEventListener("click", () => loadScan().then(() => showToast("已重新扫描本机技能")));
 $("#btn-check-updates").addEventListener("click", runCheckUpdates);

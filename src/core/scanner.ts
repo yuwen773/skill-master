@@ -15,6 +15,7 @@ import { computeSkillContentHash, walkSkillFiles } from "./hash.js";
 import { ALL_AGENTS, type RuntimePaths } from "./paths.js";
 import { loadSourceIndexes, resolveOwnerAndSource } from "./sources.js";
 import { readStashManifest } from "./stash.js";
+import { readCachedTelemetry } from "./telemetry.js";
 
 function inspectSkillDir(
   name: string,
@@ -110,6 +111,7 @@ function inspectSkillDir(
 export function scanWorkspace(paths: RuntimePaths): ScanReport {
   const indexes = loadSourceIndexes(paths);
   const stashManifest = readStashManifest(paths);
+  const cachedTelemetry = readCachedTelemetry(paths);
   const byName = new Map<string, SkillInstance[]>();
 
   const pushInstance = (inst: SkillInstance) => {
@@ -236,6 +238,7 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
     const allSlashOnly = instances.every((i) => i.frontmatter.disableModelInvocation);
     const mergedScripts = Array.from(new Set(instances.flatMap((i) => i.scriptFiles))).sort();
     const maxLineCount = Math.max(0, ...instances.map((i) => i.lineCount));
+    const usage = cachedTelemetry ? cachedTelemetry.bySkill[name] : undefined;
     skills.push({
       name,
       description: primary.frontmatter.description ?? "",
@@ -250,6 +253,14 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
       instances,
       defects,
       diff,
+      ...(cachedTelemetry
+        ? {
+            hits30d: usage?.hits30d ?? 0,
+            sessions30d: usage?.sessions30d ?? 0,
+            hitsByAgent: usage?.hitsByAgent ?? {},
+            lastSeen: usage?.lastSeen ?? null,
+          }
+        : {}),
     });
   }
 
@@ -263,6 +274,7 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
 
   return {
     scannedAt: new Date().toISOString(),
+    telemetryUpdatedAt: cachedTelemetry?.updatedAt ?? null,
     summary: {
       totalUnique: skills.length,
       activeUnique,
