@@ -4,10 +4,12 @@
    ========================================================================== */
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 html, body {
   margin: 0;
   padding: 0;
+  width: 100%;
   min-height: 100vh;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -399,6 +401,7 @@ html[data-theme="ember"],
   cursor: pointer;
   transition: all 0.14s ease;
 }
+.gemini-sub-btn[hidden] { display: none; }
 .gemini-sub-btn:hover { background: var(--sidebar-hover); color: var(--sidebar-ink); }
 .gemini-sub-btn.active {
   background: var(--sidebar-active);
@@ -488,7 +491,13 @@ html[data-theme="ember"],
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
+}
+.arc-bottom-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sidebar-muted);
+  padding-left: 4px;
 }
 .space-dots {
   display: flex;
@@ -989,6 +998,13 @@ html[data-theme="ember"],
   align-items: center;
   gap: 8px;
 }
+.row-status-tag {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  min-width: 36px;
+  text-align: right;
+}
 
 /* Soft Pills */
 .pill {
@@ -1056,6 +1072,10 @@ html[data-theme="ember"],
 }
 .arc-switch[aria-checked="true"]::after, .switch[aria-checked="true"]::after {
   transform: translateX(16px);
+}
+.arc-switch:disabled, .switch:disabled, .arc-switch.is-busy, .switch.is-busy {
+  opacity: 0.55;
+  cursor: wait;
 }
 .switch-wrap {
   display: inline-flex;
@@ -1361,12 +1381,20 @@ html[data-theme="ember"],
   position: fixed;
   inset: 0;
   z-index: 45;
-  background: var(--modal-backdrop);
-  backdrop-filter: blur(8px);
+  background: transparent;
   display: none;
   align-items: center;
   justify-content: center;
   padding: 20px;
+}
+.peek-backdrop::before, .cmd-backdrop::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background: var(--modal-backdrop);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
 }
 .cmd-backdrop {
   z-index: 55;
@@ -1376,6 +1404,9 @@ html[data-theme="ember"],
 .peek-backdrop.open, .cmd-backdrop.open { display: flex; }
 
 .peek-card {
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
   width: min(680px, 95vw);
   max-height: 88vh;
   background: var(--modal-bg);
@@ -1386,11 +1417,11 @@ html[data-theme="ember"],
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: peekIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: peekIn 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes peekIn {
-  from { opacity: 0; transform: scale(0.96) translateY(8px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+  from { transform: scale(0.98) translateY(6px); }
+  to { transform: scale(1) translateY(0); }
 }
 .peek-head {
   padding: 20px 24px 14px;
@@ -1469,6 +1500,9 @@ html[data-theme="ember"],
 
 /* Command Palette */
 .cmd-box {
+  position: relative;
+  z-index: 1;
+  isolation: isolate;
   width: min(560px, 94vw);
   background: var(--modal-bg);
   color: var(--ink);
@@ -1476,7 +1510,7 @@ html[data-theme="ember"],
   border: 1px solid var(--canvas-border-strong);
   box-shadow: 0 30px 84px rgba(0, 0, 0, 0.42);
   overflow: hidden;
-  animation: peekIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: peekIn 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .cmd-input-row {
   padding: 14px 18px;
@@ -1512,7 +1546,8 @@ html[data-theme="ember"],
   cursor: pointer;
   font-size: 13px;
 }
-.cmd-item:hover { background: var(--accent-soft); color: var(--accent); }
+.cmd-item:hover,
+.cmd-item.active { background: var(--accent-soft); color: var(--accent); }
 
 /* ============================================================
    NATIVE <dialog> MODALS (Arc Frosted Redesign)
@@ -1855,6 +1890,21 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
   font-size: 12.5px;
   cursor: pointer;
 }
+.risk-ack-box {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.risk-ack-box[hidden] { display: none; }
+.risk-ack-box input { accent-color: var(--danger); width: 15px; height: 15px; flex-shrink: 0; }
 
 /* Floating Batch Dock & Centered Arc Toast */
 .batch-dock {
@@ -1894,7 +1944,9 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
   display: flex;
   align-items: center;
   gap: 12px;
+  transition: bottom 0.18s ease;
 }
+.toast.with-dock { bottom: 78px; }
 .toast[hidden] { display: none; }
 .toast-undo {
   border: none;

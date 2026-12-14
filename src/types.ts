@@ -231,6 +231,7 @@ export interface UpdateDiffPreview {
   localVersion?: string;
   remoteVersion?: string;
   remoteCommitSha: string;
+  remoteCommitFullSha?: string;
   remoteCommitDate?: string;
   releaseUrl?: string;
   releaseNotes?: string;
@@ -333,6 +334,7 @@ export interface InstallPreviewResult {
   trackUsed: "release" | "main";
   remoteVersion?: string;
   remoteCommitSha: string;
+  remoteCommitFullSha?: string;
   remoteCommitDate?: string;
   releaseUrl?: string;
   description: string;

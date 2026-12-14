@@ -47,18 +47,18 @@ const UPDATE_LABELS = {
 
 const DOCTOR_CAT_LABELS = {
   runtime: "运行时",
-  portability: "跨宿主兼容",
+  portability: "跨工具兼容",
   "silent-failure": "静默失败",
-  routing: "路由与篇幅",
+  routing: "触发与篇幅",
 };
 
 const VIEW_TITLES = {
   skills: null, // uses AGENT_TITLES[state.agent]
-  stashed: "暂存柜 (Stash)",
-  heatmap: "30 天调用热力图",
-  updates: "更新与回滚中心",
-  doctor: "健康体检 (Doctor v2)",
-  install: "精准安装 (预检)",
+  stashed: "暂存柜",
+  heatmap: "近 30 天调用统计",
+  updates: "更新与回滚",
+  doctor: "健康体检",
+  install: "安装技能",
 };
 
 const state = {
@@ -80,7 +80,14 @@ const state = {
   drawerSkill: null,
   lastUndo: null,
   theme: "periwinkle",
-  grain: true,
+  checkingUpdates: false,
+  hasFullUpdateCheck: false,
+  updateCheckSeq: 0,
+  updatesError: null,
+  loadingTelemetry: false,
+  telemetryError: null,
+  cmdActiveIndex: 0,
+  cmdItems: [],
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -117,11 +124,13 @@ function showToast(msg, undoAction = null) {
   $("#toast-msg").textContent = msg;
   state.lastUndo = undoAction;
   undoBtn.hidden = !undoAction;
+  const dock = $("#batch-dock");
+  el.classList.toggle("with-dock", Boolean(dock && !dock.hidden));
   el.hidden = false;
   clearTimeout(showToast._timer);
   showToast._timer = setTimeout(() => {
     el.hidden = true;
-  }, undoAction ? 6000 : 3400);
+  }, undoAction ? 8000 : 3400);
 }
 
 async function api(url, opts) {
@@ -160,22 +169,14 @@ function setArcTheme(themeName, persist = true) {
   }
 }
 
-function setArcGrain(enabled, persist = true) {
-  state.grain = Boolean(enabled);
-  $("#arc-grain").style.display = state.grain ? "block" : "none";
-  $("#toggle-grain").textContent = state.grain ? "胶片 · 开" : "胶片 · 关";
-  if (persist) {
-    try { localStorage.setItem("sm.arc.grain", state.grain ? "1" : "0"); } catch {}
-  }
-}
-
 function initPersistedAppearance() {
   try {
     const savedTheme = localStorage.getItem("sm.arc.theme");
     if (savedTheme) setArcTheme(savedTheme, false);
-    const savedGrain = localStorage.getItem("sm.arc.grain");
-    if (savedGrain === "0") setArcGrain(false, false);
   } catch {}
+  const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+  const kbd = $("#cmd-kbd");
+  if (kbd) kbd.textContent = isMac ? "⌘K" : "Ctrl K";
 }
 
 /* ============================================================
@@ -213,6 +214,55 @@ function updateCanvasTitle() {
   $("#page-title").textContent = custom ?? (AGENT_TITLES[state.agent] || "全部空间");
 }
 
+function updateCanvasActions() {
+  if (!state.report) return;
+  const unboundCount = state.report.skills.filter(needsBinding).length;
+  const availCount = state.updates.filter((u) => u.status === "update-available").length;
+  const fixableDefects = getAutoFixableDefects();
+
+  const discBtn = $("#btn-discover-batch");
+  const hmBtn = $("#btn-heatmap-refresh-top");
+  const fixAllBtn = $("#btn-doctor-fix-all-top");
+  const updAllBtn = $("#btn-update-all-top");
+  const chkBtn = $("#btn-check-updates");
+  const refreshBtn = $("#btn-refresh");
+
+  const v = state.view;
+  discBtn.hidden = !(unboundCount > 0 && (v === "skills" || v === "updates"));
+  discBtn.textContent = `查找仓库 (${unboundCount})`;
+
+  hmBtn.hidden = v !== "heatmap";
+  if (!state.loadingTelemetry) {
+    hmBtn.disabled = false;
+    hmBtn.textContent = "刷新 30 天日志";
+  }
+
+  fixAllBtn.hidden = !(v === "doctor" && fixableDefects.length > 0);
+  fixAllBtn.textContent = `一键修复全部 (${fixableDefects.length})`;
+
+  updAllBtn.hidden = !(v === "updates" && availCount > 0);
+  updAllBtn.textContent = `全部升级 (${availCount})`;
+
+  chkBtn.hidden = !(v === "skills" || v === "updates");
+  chkBtn.className = v === "updates" && availCount > 0 ? "pill-btn" : "pill-btn primary";
+
+  refreshBtn.hidden = v === "install";
+}
+
+function getAutoFixableDefects() {
+  if (!state.report?.defects) return [];
+  const seen = new Set();
+  const list = [];
+  for (const d of state.report.defects) {
+    if (d.kind !== "utf8-bom" && d.kind !== "skill-md-casing") continue;
+    const key = `${d.skill}::${d.kind}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push({ name: d.skill, kind: d.kind });
+  }
+  return list;
+}
+
 function renderSidebarAndHeader() {
   const s = state.report.summary;
   $("#nav-count-skills").textContent = String(s.totalUnique);
@@ -222,14 +272,23 @@ function renderSidebarAndHeader() {
   $("#side-agent-codex").textContent = String(s.byAgentActive.codex);
   $("#side-agent-gemini").textContent = String(s.byAgentActive.gemini);
 
+  const hasGeminiSkills = state.report.skills.some(
+    (sk) => sk.activeAgents.includes("gemini") || sk.stashedAgents.includes("gemini")
+  );
+  $("#btn-agent-gemini").hidden = !hasGeminiSkills && state.agent !== "gemini";
+
   const stashedAnyCount = state.report.skills.filter((sk) => sk.stashedAgents.length > 0).length;
   $("#meta-active").textContent = String(s.activeUnique);
   $("#meta-stashed").textContent = String(stashedAnyCount);
+  $("#meta-goto-stashed").style.color = stashedAnyCount > 0 ? "var(--accent)" : "var(--muted)";
   $("#meta-tracked").textContent = `${s.trackedSources}/${s.totalUnique}`;
 
   const totalDefects = s.defectsHigh + s.defectsMedium + s.defectsLow;
-  $("#meta-health").textContent =
-    s.defectsHigh > 0 ? `${s.defectsHigh} 高危` : totalDefects > 0 ? `${totalDefects} 提示` : "全健康";
+  const metaHealth = $("#meta-health");
+  metaHealth.textContent =
+    s.defectsHigh > 0 ? `${s.defectsHigh} 高危` : totalDefects > 0 ? `${totalDefects} 项提示` : "全健康";
+  metaHealth.style.color =
+    s.defectsHigh > 0 ? "var(--danger)" : totalDefects > 0 ? "var(--warn)" : "var(--ok)";
 
   const stashedNav = $("#nav-count-stashed");
   stashedNav.textContent = String(stashedAnyCount);
@@ -237,20 +296,16 @@ function renderSidebarAndHeader() {
 
   const stashTab = document.querySelector('#status-filters .arc-tab[data-filter="stashed"]');
   if (stashTab) {
-    stashTab.textContent = stashedAnyCount > 0 ? `暂存柜 (${stashedAnyCount})` : "暂存柜";
+    stashTab.hidden = stashedAnyCount === 0 && state.filter !== "stashed";
+    stashTab.textContent = stashedAnyCount > 0 ? `已暂存 (${stashedAnyCount})` : "已暂存";
   }
 
   const unboundCount = state.report.skills.filter(needsBinding).length;
   const untrackedTab = document.querySelector('#status-filters .arc-tab[data-filter="untracked"]');
   if (untrackedTab) {
-    untrackedTab.textContent = unboundCount > 0 ? `未关联 (${unboundCount})` : "未关联源";
+    untrackedTab.hidden = unboundCount === 0 && state.filter !== "untracked";
+    untrackedTab.textContent = unboundCount > 0 ? `未关联仓库 (${unboundCount})` : "未关联仓库";
   }
-  const batchDiscBtn = $("#btn-discover-batch");
-  batchDiscBtn.hidden = unboundCount === 0;
-  batchDiscBtn.textContent = `查找未关联 (${unboundCount})`;
-  const batchDiscBtn2 = $("#btn-discover-batch-2");
-  batchDiscBtn2.hidden = unboundCount === 0;
-  batchDiscBtn2.textContent = `批量查找未关联 (${unboundCount})`;
 
   const availCount = state.updates.filter((u) => u.status === "update-available").length;
   const updNav = $("#nav-count-updates");
@@ -269,8 +324,8 @@ function renderSidebarAndHeader() {
   );
   const coldTab = document.querySelector('#status-filters .arc-tab[data-filter="cold"]');
   if (coldTab) {
-    coldTab.hidden = !hasTelemetry;
-    coldTab.textContent = `30天零调用 (${coldActive.length})`;
+    coldTab.hidden = (!hasTelemetry || coldActive.length === 0) && state.filter !== "cold";
+    coldTab.textContent = `30天未用 (${coldActive.length})`;
   }
   const hmNav = $("#nav-count-heatmap");
   if (hmNav) {
@@ -278,12 +333,9 @@ function renderSidebarAndHeader() {
     hmNav.hidden = !hasTelemetry || totalHits === 0;
     hmNav.textContent = String(totalHits);
   }
-  const telBtnText = $("#btn-telemetry-text");
-  if (telBtnText && !$("#btn-refresh-telemetry").disabled) {
-    telBtnText.textContent = hasTelemetry ? "刷新热力" : "30天热力";
-  }
 
   updateCanvasTitle();
+  updateCanvasActions();
 }
 
 function getSuiteKey(sk) {
@@ -302,6 +354,7 @@ function getSuiteDisplayName(key) {
 }
 
 function renderSidebarSuites() {
+  const section = $("#sidebar-suites-section");
   const el = $("#sidebar-suites");
   const buckets = new Map();
   for (const sk of state.report.skills) {
@@ -315,9 +368,11 @@ function renderSidebarSuites() {
     .slice(0, 6);
 
   if (suites.length === 0) {
-    el.innerHTML = `<div style="padding:4px 10px;font-size:11.5px;color:var(--sidebar-muted)">暂无多技能套件</div>`;
+    section.hidden = true;
+    el.innerHTML = "";
     return;
   }
+  section.hidden = false;
 
   el.innerHTML = suites
     .map(([key, count]) => {
@@ -338,13 +393,23 @@ function renderSidebarSuites() {
     .join("");
 }
 
+function invalidateUpdatesFor(names) {
+  const set = new Set(Array.isArray(names) ? names : [names]);
+  state.updates = state.updates.filter((u) => !set.has(u.name));
+  state.updateCheckSeq++;
+}
+
 function renderWhisperStrip() {
   const strip = $("#whisper-strip");
   const textEl = $("#whisper-text");
   const actBtn = $("#whisper-action");
 
+  if (state.view === "stashed") {
+    strip.hidden = true;
+    return;
+  }
+
   const avail = state.updates.filter((u) => u.status === "update-available");
-  const unbound = state.report.skills.filter(needsBinding);
 
   if (avail.length > 0) {
     const sample = avail
@@ -352,8 +417,8 @@ function renderWhisperStrip() {
       .map((u) => `<strong>${esc(u.name)}</strong>${u.remoteVersion ? `（${esc(u.remoteVersion)}）` : ""}`)
       .join("、");
     const more = avail.length > 2 ? ` 等 ${avail.length} 个技能` : "";
-    textEl.innerHTML = `<span class="whisper-badge">可安全升级</span><span>${sample}${more} 有新版本，升级前支持文件级 Diff 与增量风险预览。</span>`;
-    actBtn.textContent = avail.length === 1 ? "预览 Diff" : "查看更新";
+    textEl.innerHTML = `<span class="whisper-badge">可升级</span><span>${sample}${more} 有新版本，升级前支持查看文件变更与风险提示。</span>`;
+    actBtn.textContent = avail.length === 1 ? "查看变更" : "查看更新";
     actBtn.onclick = () => {
       if (avail.length === 1) openDiffPreviewModal(avail[0].name, false);
       else switchView("updates");
@@ -362,14 +427,7 @@ function renderWhisperStrip() {
     return;
   }
 
-  if (unbound.length > 0 && state.view === "skills") {
-    textEl.innerHTML = `<span class="whisper-badge">未关联源</span><span>当前还有 <strong>${unbound.length}</strong> 个外部技能未绑定 GitHub 源，可只读多源查找后逐项确认绑定。</span>`;
-    actBtn.textContent = `批量查找 (${unbound.length})`;
-    actBtn.onclick = () => openBatchDiscoverModal();
-    strip.hidden = false;
-    return;
-  }
-
+  // Unbound skills already have a dedicated top-bar button "查找仓库 (N)" — no duplicate CTA here
   strip.hidden = true;
 }
 
@@ -422,6 +480,8 @@ function updateBatchDock() {
   const n = state.selected.size;
   dock.hidden = n === 0;
   $("#batch-count").textContent = `已选中 ${n} 个技能`;
+  const toast = $("#toast");
+  if (toast) toast.classList.toggle("with-dock", n > 0);
 }
 
 function renderSingleSkillRow(sk) {
@@ -431,18 +491,18 @@ function renderSingleSkillRow(sk) {
 
   const triggerBadge =
     sk.visibility === "slash-only"
-      ? `<span class="pill trigger-manual" title="仅手动 /${esc(sk.name)} 触发">/slash</span>`
+      ? `<span class="pill trigger-manual" title="不会自动触发，需要输入 /${esc(sk.name)} 手动调用">仅 /命令</span>`
       : "";
 
   const capBadge = sk.hasScripts
-    ? `<span class="pill warn" title="含 ${sk.scriptFiles.length} 个可执行脚本，运行时继承宿主终端权限">脚本·${sk.scriptFiles.length}</span>`
+    ? `<span class="pill warn" title="包含 ${sk.scriptFiles.length} 个可执行脚本，运行时会使用当前工具的终端权限">含脚本·${sk.scriptFiles.length}</span>`
     : "";
 
   const usageBadge =
     typeof sk.hits30d === "number"
       ? sk.hits30d > 0
         ? `<span class="pill usage-hot" title="近 30 天实际触发 ${sk.hits30d} 次（${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）">30天 ${sk.hits30d}次</span>`
-        : `<span class="pill usage-cold" title="近 30 天 0 次调用">30天 0次</span>`
+        : `<span class="pill usage-cold" title="近 30 天未使用">30天 未用</span>`
       : "";
 
   const upd = getUpdateFor(sk.name);
@@ -459,7 +519,7 @@ function renderSingleSkillRow(sk) {
   const repoText = sk.source.repo
     ? `<span class="row-repo">${esc(sk.source.repo)}</span>`
     : needsBinding(sk)
-      ? `<button type="button" class="btn-link" data-discover-one="${esc(sk.name)}">自动查找关联</button>`
+      ? `<button type="button" class="btn-link" data-discover-one="${esc(sk.name)}">查找仓库</button>`
       : `<span class="row-repo">${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</span>`;
 
   const agentDots = [
@@ -469,13 +529,13 @@ function renderSingleSkillRow(sk) {
     }),
     ...sk.stashedAgents.map((a) => {
       const info = AGENT_INFO[a] ?? { label: a, color: "#94a3b8" };
-      return `<span class="mini-agent off" title="已收进 Stash 暂存柜"><i style="background:${info.color}"></i>${esc(info.label)}</span>`;
+      return `<span class="mini-agent off" title="已暂存，不参与触发"><i style="background:${info.color}"></i>${esc(info.label)}</span>`;
     }),
   ].join("");
 
   return `
     <div class="arc-row ${isOn ? "" : "is-paused"}" data-open-drawer="${esc(sk.name)}">
-      <input type="checkbox" class="row-check" data-name="${esc(sk.name)}" ${isChecked} onclick="event.stopPropagation()" />
+      <input type="checkbox" class="row-check" data-name="${esc(sk.name)}" ${isChecked} />
       <div class="row-glyph">${esc(makeGlyph(sk.name))}</div>
       <div class="row-main">
         <div class="row-top">
@@ -487,12 +547,12 @@ function renderSingleSkillRow(sk) {
           ${updBadge}
           ${defectBadge}
         </div>
-        <div class="row-desc">${esc(sk.description || "暂无简介，点击查看 SKILL.md 详情")}</div>
+        <div class="row-desc">${esc(sk.description || "暂无简介，点击查看技能详情")}</div>
       </div>
       <div class="agent-dots-row">${agentDots}</div>
-      <div class="skill-actions" onclick="event.stopPropagation()">
-        ${!isOn ? `<button type="button" class="btn btn-ok btn-sm" data-toggle-skill="${esc(sk.name)}" data-currently-on="false">取出</button>` : ""}
-        <button type="button" class="arc-switch" role="switch" aria-checked="${isOn}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}" title="${isOn ? "点击收进 Stash 暂存柜（不删文件）" : "点击从暂存柜取出并启用"}"></button>
+      <div class="skill-actions">
+        ${!isOn ? `<span class="row-status-tag">已暂存</span>` : ""}
+        <button type="button" class="arc-switch" role="switch" aria-checked="${isOn}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}" title="${isOn ? "点击暂存（不删文件，随时恢复）" : "点击恢复启用"}"></button>
       </div>
     </div>
   `;
@@ -501,10 +561,14 @@ function renderSingleSkillRow(sk) {
 function renderSkillsList() {
   const rows = getFilteredSkills();
   const container = $("#skills-list");
-  $("#list-meta").textContent = `显示 ${rows.length} 个技能 · 点击行打开 Arc Peek 详情`;
+  const isStashedView = state.view === "stashed";
+  $("#status-filters").hidden = isStashedView;
+  $("#sort-select").hidden = isStashedView;
+  $("#stashed-intro").hidden = !isStashedView;
+  $("#list-meta").textContent = `共 ${rows.length} 个技能 · 点击行查看详情`;
 
   const allStashedNames = state.report.skills.filter((s) => s.stashedAgents.length > 0).map((s) => s.name);
-  $("#btn-restore-all-stashed").hidden = !(state.filter === "stashed" && allStashedNames.length > 0);
+  $("#btn-restore-all-stashed").hidden = !((state.filter === "stashed" || isStashedView) && allStashedNames.length > 0);
 
   const coldActiveNames = state.report.skills
     .filter((s) => s.activeAgents.length > 0 && (s.hits30d ?? 0) === 0)
@@ -515,10 +579,19 @@ function renderSkillsList() {
     state.filter === "cold" &&
     coldActiveNames.length > 0
   );
-  stashColdBtn.textContent = `一键暂存全部零调用 (${coldActiveNames.length})`;
+  stashColdBtn.textContent = `一键暂存全部未用 (${coldActiveNames.length})`;
 
   if (rows.length === 0) {
-    container.innerHTML = `<div class="empty-state">当前空间暂无匹配的技能，试试切换筛选标签或清空搜索词。</div>`;
+    if (isStashedView && !state.search.trim()) {
+      container.innerHTML = `<div class="empty-state">暂存柜是空的。需要暂时停用某个技能时，在技能库关闭它的开关即可安全收进这里。</div>`;
+    } else {
+      container.innerHTML = `
+        <div class="empty-state">
+          当前筛选下没有匹配的技能。
+          <div style="margin-top:12px"><button type="button" class="btn btn-secondary btn-sm" data-reset-filters="1">清空筛选条件</button></div>
+        </div>
+      `;
+    }
     updateBatchDock();
     return;
   }
@@ -567,14 +640,14 @@ function renderSkillsList() {
                 <div class="suite-title">
                   <span>${esc(getSuiteDisplayName(key))}</span>
                   <span class="pill">${items.length} 个技能</span>
-                  <span class="pill ${onCount > 0 ? "tool-on" : ""}">运行中 ${onCount}/${items.length}</span>
+                  <span class="pill ${onCount > 0 ? "tool-on" : ""}">已启用 ${onCount}/${items.length}</span>
                   ${updCount > 0 ? `<span class="pill update-ready">${updCount} 可升级</span>` : ""}
                 </div>
               </div>
             </div>
-            <div class="suite-head-right" onclick="event.stopPropagation()">
+            <div class="suite-head-right">
               ${onCount > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-suite-stash='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">暂存整套</button>` : ""}
-              ${offCount > 0 ? `<button type="button" class="btn btn-ok btn-sm" data-suite-unstash='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">取出整套</button>` : ""}
+              ${offCount > 0 ? `<button type="button" class="btn btn-ok btn-sm" data-suite-unstash='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">恢复整套</button>` : ""}
             </div>
           </div>
           <div class="suite-body" ${expanded ? "" : "hidden"}>
@@ -601,11 +674,23 @@ function renderSkillsList() {
 function renderHeatmapView() {
   const emptyEl = $("#heatmap-empty");
   const dashEl = $("#heatmap-dashboard");
+  const loadEl = $("#heatmap-loading");
   const tel = state.telemetry;
+
+  if (state.loadingTelemetry && !tel) {
+    loadEl.hidden = false;
+    emptyEl.hidden = true;
+    dashEl.hidden = true;
+    return;
+  }
+  loadEl.hidden = true;
 
   if (!tel || !Array.isArray(tel.daily) || tel.daily.length === 0) {
     emptyEl.hidden = false;
     dashEl.hidden = true;
+    emptyEl.innerHTML = state.telemetryError
+      ? `扫描近 30 天本机会话日志失败：${esc(state.telemetryError)}<div style="margin-top:12px"><button type="button" class="btn btn-primary btn-sm" data-retry-telemetry="1">重试扫描</button></div>`
+      : "近 30 天暂未在本机会话日志中发现技能调用记录。";
     return;
   }
   emptyEl.hidden = true;
@@ -726,10 +811,10 @@ function renderHeatmapView() {
   // 0-Hit Cold Active Skills declutter panel
   const coldBtn = $("#btn-hm-stash-cold");
   coldBtn.hidden = coldActive.length === 0;
-  coldBtn.textContent = `一键暂存全部零调用 (${coldActive.length})`;
+  coldBtn.textContent = `一键暂存全部未用 (${coldActive.length})`;
   const coldEl = $("#hm-cold-list");
   if (coldActive.length === 0) {
-    coldEl.innerHTML = `<div class="list-meta">太棒了！当前所有已启用技能在近 30 天内都有实际使用。</div>`;
+    coldEl.innerHTML = `<div class="list-meta">所有已启用技能在近 30 天内都有实际使用，没有吃灰项。</div>`;
   } else {
     coldEl.innerHTML = coldActive
       .sort((a, b) => a.name.localeCompare(b.name))
@@ -737,7 +822,7 @@ function renderHeatmapView() {
         (sk) => `
           <div class="hm-cold-chip">
             <span class="cold-name" data-open-drawer="${esc(sk.name)}">${esc(sk.name)}</span>
-            ${sk.visibility === "slash-only" ? `<span class="pill trigger-manual">/slash</span>` : ""}
+            ${sk.visibility === "slash-only" ? `<span class="pill trigger-manual">仅 /命令</span>` : ""}
             <button type="button" class="btn-link" style="color:var(--warn)" data-toggle-skill="${esc(sk.name)}" data-currently-on="true">暂存</button>
           </div>
         `
@@ -780,7 +865,7 @@ function renderSingleUpdateCard(u) {
 
   const staleBadge =
     u.isStale && typeof u.staleDays === "number"
-      ? `<span class="pill warn" title="该外部技能上游超过 180 天未更新，可评估是否收进 Stash">上游 ${u.staleDays} 天未更新</span>`
+      ? `<span class="pill warn" title="该外部技能上游超过 180 天未更新，可评估是否暂存">上游 ${u.staleDays} 天未更新</span>`
       : "";
 
   let sub = "";
@@ -811,27 +896,27 @@ function renderSingleUpdateCard(u) {
   if (u.status === "update-available") {
     actionBtn = `
       <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-        <button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(u.name)}">预览 Diff</button>
-        <button type="button" class="btn btn-primary btn-sm" data-apply-update="${esc(u.name)}">安全升级</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(u.name)}">查看变更</button>
+        <button type="button" class="btn btn-primary btn-sm" data-apply-update="${esc(u.name)}">升级</button>
       </div>
     `;
   } else if (u.status === "local-modified") {
     actionBtn = `
       <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-        <button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(u.name)}" data-preview-force="true">预览 Diff</button>
-        <button type="button" class="btn btn-warn btn-sm" data-force-update="${esc(u.name)}">备份覆盖</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(u.name)}" data-preview-force="true">查看变更</button>
+        <button type="button" class="btn btn-warn btn-sm" data-force-update="${esc(u.name)}">备份并覆盖</button>
       </div>
     `;
   } else if (u.status === "untracked") {
     actionBtn = `
-      <button type="button" class="btn btn-primary btn-sm" data-discover-one="${esc(u.name)}">自动查找关联</button>
+      <button type="button" class="btn btn-primary btn-sm" data-discover-one="${esc(u.name)}">查找仓库</button>
       <button type="button" class="btn-link" data-bind="${esc(u.name)}" data-repo="" data-subpath="">手动填写</button>
     `;
   }
 
   const channelBtn =
     u.source.kind === "github" && u.source.repo
-      ? `<button type="button" class="btn-link" data-switch-channel="${esc(u.name)}" data-next-channel="${u.channel === "main" ? "stable" : "main"}">${u.channel === "main" ? "切回稳定版 (Release)" : "切到主干 (main)"}</button>`
+      ? `<button type="button" class="btn-link" data-switch-channel="${esc(u.name)}" data-next-channel="${u.channel === "main" ? "stable" : "main"}">${u.channel === "main" ? "切回正式版 (Release)" : "追踪主干 (main)"}</button>`
       : "";
 
   return `
@@ -858,11 +943,21 @@ function renderSingleUpdateCard(u) {
 
 function renderUpdatesView() {
   const listEl = $("#updates-list");
-  const avail = state.updates.filter((u) => u.status === "update-available");
-  $("#btn-update-all").hidden = avail.length === 0;
+  const loadEl = $("#updates-loading");
+  updateCanvasActions();
+
+  if (state.checkingUpdates && state.updates.length === 0) {
+    loadEl.hidden = false;
+    listEl.innerHTML = "";
+    renderSnapshotsSection();
+    return;
+  }
+  loadEl.hidden = true;
 
   if (state.updates.length === 0) {
-    listEl.innerHTML = `<div class="empty-state">还没有检查过远端版本，点击上方「立即检查」或右上角「检查更新」即可一次性检测全部技能。</div>`;
+    listEl.innerHTML = state.updatesError
+      ? `<div class="empty-state">检查远端版本失败：${esc(state.updatesError)}<div style="margin-top:12px"><button type="button" class="btn btn-primary btn-sm" data-run-check-updates="1">重试检查</button></div></div>`
+      : `<div class="empty-state">尚未检查远端版本，请点击右上角「检查更新」。</div>`;
     renderSnapshotsSection();
     return;
   }
@@ -934,9 +1029,9 @@ function renderUpdatesView() {
               : "";
           const btn =
             m.status === "update-available"
-              ? `<div style="display:flex;gap:6px"><button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(m.name)}">预览 Diff</button><button type="button" class="btn btn-primary btn-sm" data-apply-update="${esc(m.name)}">单独升级</button></div>`
+              ? `<div style="display:flex;gap:6px"><button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(m.name)}">查看变更</button><button type="button" class="btn btn-primary btn-sm" data-apply-update="${esc(m.name)}">升级</button></div>`
               : m.status === "local-modified"
-                ? `<div style="display:flex;gap:6px"><button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(m.name)}" data-preview-force="true">预览 Diff</button><button type="button" class="btn btn-warn btn-sm" data-force-update="${esc(m.name)}">备份覆盖</button></div>`
+                ? `<div style="display:flex;gap:6px"><button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(m.name)}" data-preview-force="true">查看变更</button><button type="button" class="btn btn-warn btn-sm" data-force-update="${esc(m.name)}">备份并覆盖</button></div>`
                 : "";
           return `
             <div class="suite-member-row">
@@ -967,9 +1062,9 @@ function renderUpdatesView() {
                 <div class="suite-sub">同仓库套件已聚合${dateStr}${relLink} · 点击展开单个成员</div>
               </div>
             </div>
-            <div class="suite-head-right" onclick="event.stopPropagation()">
-              <button type="button" class="btn-link" data-switch-suite-channel='${allNamesJson}' data-suite-repo="${esc(repo)}" data-next-channel="${allMain ? "stable" : "main"}">${allMain ? "整套切回 Release" : "整套切到 main"}</button>
-              ${availItems.length > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-update-suite='${availNamesJson}' data-suite-repo="${esc(repo)}" data-suite-ver="${esc(rep.remoteVersion ?? "最新版")}" data-suite-notes="${esc(notes)}">一键升级套件 (${availItems.length})</button>` : ""}
+            <div class="suite-head-right">
+              <button type="button" class="btn-link" data-switch-suite-channel='${allNamesJson}' data-suite-repo="${esc(repo)}" data-next-channel="${allMain ? "stable" : "main"}">${allMain ? "整套切回正式版" : "整套追踪 main"}</button>
+              ${availItems.length > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-update-suite='${availNamesJson}' data-suite-repo="${esc(repo)}" data-suite-ver="${esc(rep.remoteVersion ?? "最新版")}" data-suite-notes="${esc(notes)}">升级整套 (${availItems.length})</button>` : ""}
             </div>
           </div>
           ${notes ? `<div class="suite-notes-wrap"><div class="release-excerpt">${esc(notes)}</div></div>` : ""}
@@ -989,7 +1084,7 @@ function renderSnapshotsSection() {
   const snaps = state.snapshots || [];
   metaEl.textContent = `共 ${snaps.length} 条快照（存于 ~/.skill-master/snapshots/）`;
   if (snaps.length === 0) {
-    listEl.innerHTML = `<div class="empty-state">暂无回滚快照。执行任意一次「安全升级」时，系统会自动在此保存旧版完整备份。</div>`;
+    listEl.innerHTML = `<div class="empty-state">暂无回滚快照。执行任意一次升级时，系统会自动在此保存旧版完整备份。</div>`;
     return;
   }
   listEl.innerHTML = snaps
@@ -1087,10 +1182,13 @@ function renderDoctorView() {
   }
 
   const diffs = state.report.diffs;
+  const diffsSection = $("#diffs-section");
   const diffsEl = $("#diffs-list");
   if (diffs.length === 0) {
-    diffsEl.innerHTML = `<div class="item-card"><div class="item-card-body"><div class="item-card-title">✅ 没有多份重复安装</div><p class="item-card-sub">跨工具共享的技能都已经统一成同一份源文件。</p></div></div>`;
+    diffsSection.hidden = true;
+    diffsEl.innerHTML = "";
   } else {
+    diffsSection.hidden = false;
     diffsEl.innerHTML = diffs
       .map((df) => {
         const info = DIFF_LABELS[df.category] ?? { tag: df.category, cls: "pill", tip: df.summary };
@@ -1112,6 +1210,7 @@ function renderDoctorView() {
       })
       .join("");
   }
+  updateCanvasActions();
 }
 
 /* ============================================================
@@ -1129,7 +1228,19 @@ async function openDrawer(skillName) {
   $("#drawer-scripts-block").hidden = true;
   $("#drawer-defects-block").hidden = true;
   $("#drawer-snapshots-block").hidden = true;
+  $("#drawer-md-block").hidden = false;
   $("#drawer-md").textContent = "正在读取技能说明...";
+
+  const existsGlobally = state.report?.skills?.some((s) => s.name === skillName);
+  if (state.report && !existsGlobally) {
+    $("#drawer-badges").innerHTML = `<span class="pill warn">项目级 / 历史记录</span>`;
+    $("#drawer-desc").textContent =
+      "该技能出现在近 30 天会话日志中，但当前不在全局技能目录里（通常是某个代码仓库内的项目级技能，或已卸载/改名）。";
+    $("#drawer-agents").innerHTML = `<div class="list-meta">当前全局 AI 工具目录中未安装「${esc(skillName)}」</div>`;
+    $("#drawer-source").innerHTML = `<div><strong>无全局仓库记录</strong><br/><span style="color:var(--muted)">项目级技能由对应仓库自行维护，不纳入全局管理。</span></div>`;
+    $("#drawer-md-block").hidden = true;
+    return;
+  }
 
   try {
     const data = await api(`/api/skill-detail?name=${encodeURIComponent(skillName)}`);
@@ -1138,10 +1249,10 @@ async function openDrawer(skillName) {
 
     $("#drawer-badges").innerHTML = `
       <span class="pill ${sk.visibility === "slash-only" ? "trigger-manual" : "trigger-auto"}">
-        ${sk.visibility === "slash-only" ? "/slash 手动" : "auto 自动"}
+        ${sk.visibility === "slash-only" ? "仅 /命令" : "自动触发"}
       </span>
       <span class="pill ${sk.hasScripts ? "warn" : ""}">
-        ${sk.hasScripts ? `含可执行脚本 (${sk.scriptFiles.length})` : "纯文档 SOP"}
+        ${sk.hasScripts ? `含可执行脚本 (${sk.scriptFiles.length})` : "纯文档指南"}
       </span>
       ${sk.lineCount ? `<span class="pill">${sk.lineCount} 行</span>` : ""}
       <span class="pill">${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</span>
@@ -1154,13 +1265,13 @@ async function openDrawer(skillName) {
       const byAgentStr = Object.entries(sk.hitsByAgent ?? {})
         .map(([a, n]) => `${AGENT_INFO[a]?.label ?? a}: ${n} 次`)
         .join(" · ");
-      const lastStr = sk.lastSeen ? sk.lastSeen.slice(0, 10) : "近 30 天无记录";
+      const lastStr = sk.lastSeen ? sk.lastSeen.slice(0, 10) : "近 30 天未使用";
       $("#drawer-telemetry").innerHTML = `
         <div>
           <strong>${sk.hits30d} 次调用（${sk.sessions30d ?? 0} 个会话）</strong><br/>
           <span style="color:var(--muted)">最近使用：${esc(lastStr)}${byAgentStr ? " · " + esc(byAgentStr) : ""}</span>
         </div>
-        ${sk.hits30d === 0 && sk.activeAgents.length > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-toggle-skill="${esc(sk.name)}" data-currently-on="true">收进 Stash</button>` : ""}
+        ${sk.hits30d === 0 && sk.activeAgents.length > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-toggle-skill="${esc(sk.name)}" data-currently-on="true">暂存</button>` : ""}
       `;
     } else {
       telBlock.hidden = true;
@@ -1192,15 +1303,15 @@ async function openDrawer(skillName) {
           <strong>${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</strong><br/>
           <a href="https://github.com/${esc(sk.source.repo)}" target="_blank" rel="noreferrer" class="btn-link">github.com/${esc(sk.source.repo)}${sk.source.subpath ? "/" + esc(sk.source.subpath) : ""} ↗</a>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" data-bind="${esc(sk.name)}" data-repo="${esc(sk.source.repo)}" data-subpath="${esc(sk.source.subpath ?? "")}">修改来源</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-bind="${esc(sk.name)}" data-repo="${esc(sk.source.repo)}" data-subpath="${esc(sk.source.subpath ?? "")}">修改仓库</button>
       `;
     } else if (sk.owner === "local-dev-repo" || sk.owner === "app-bundled") {
       $("#drawer-source").innerHTML = `<div><strong>${esc(OWNER_LABELS[sk.owner])}</strong><br/><span style="color:var(--muted)">由本机仓库或对应软件自行维护</span></div>`;
     } else {
       $("#drawer-source").innerHTML = `
-        <div><strong>暂未关联上游仓库</strong><br/><span style="color:var(--muted)">查找或绑定 GitHub 后可一键查新版并安全升级</span></div>
+        <div><strong>暂未关联上游仓库</strong><br/><span style="color:var(--muted)">关联 GitHub 后即可跟踪新版并一键升级</span></div>
         <div style="display:flex;gap:6px;flex-shrink:0">
-          <button type="button" class="btn btn-primary btn-sm" data-discover-one="${esc(sk.name)}">自动查找关联</button>
+          <button type="button" class="btn btn-primary btn-sm" data-discover-one="${esc(sk.name)}">查找仓库</button>
           <button type="button" class="btn btn-secondary btn-sm" data-bind="${esc(sk.name)}" data-repo="" data-subpath="">手动填写</button>
         </div>
       `;
@@ -1252,12 +1363,11 @@ async function openDrawer(skillName) {
     $("#drawer-md").textContent = data.markdown || "(无 SKILL.md 内容)";
   } catch (err) {
     if (state.drawerSkill !== skillName) return;
-    $("#drawer-badges").innerHTML = `<span class="pill warn">非全局已装技能</span>`;
-    $("#drawer-desc").textContent =
-      "该技能出现在本机近 30 天会话日志中，但当前不在全局 Agent 技能目录内（可能是某个代码仓库下的项目级技能，或已卸载/改名）。";
-    $("#drawer-agents").innerHTML = `<div class="list-meta">当前全局技能目录中未安装「${esc(skillName)}」</div>`;
-    $("#drawer-source").innerHTML = `<div><strong>无全局来源记录</strong><br/><span style="color:var(--muted)">项目级技能由对应仓库维护，暂不纳入全局管理。</span></div>`;
-    $("#drawer-md").textContent = `加载失败：${err.message}`;
+    $("#drawer-badges").innerHTML = `<span class="pill warn">无法读取详情</span>`;
+    $("#drawer-desc").textContent = `暂时无法加载「${skillName}」的详情：${err.message}`;
+    $("#drawer-agents").innerHTML = `<div class="list-meta">请刷新后重试</div>`;
+    $("#drawer-source").innerHTML = `<div><strong>未知</strong></div>`;
+    $("#drawer-md-block").hidden = true;
   }
 }
 
@@ -1267,12 +1377,13 @@ function closeDrawer() {
 }
 
 /* ============================================================
-   ARC COMMAND PALETTE (⌘K)
+   COMMAND PALETTE (Ctrl K / ⌘K with full keyboard navigation)
    ============================================================ */
 function openCmdPalette() {
   $("#cmd-modal").classList.add("open");
   const inp = $("#cmd-input");
   inp.value = "";
+  state.cmdActiveIndex = 0;
   renderCmdList("");
   setTimeout(() => inp.focus(), 30);
 }
@@ -1284,17 +1395,18 @@ function closeCmdPalette() {
 function renderCmdList(query) {
   const q = query.trim().toLowerCase();
   const actions = [
-    { id: "view:heatmap", label: "打开「30 天调用热力图」可视化面板", tag: "视图" },
-    { id: "action:telemetry", label: "立即刷新近 30 天本地调用日志（Local Zest）", tag: "热力" },
-    { id: "action:discover", label: "批量查找未关联技能的 GitHub 源（只读预检）", tag: "溯源" },
-    { id: "action:check", label: "检查全部技能上游更新（Release 优先）", tag: "更新" },
-    { id: "view:doctor", label: "查看健康体检（Doctor v2 跨宿主兼容）", tag: "体检" },
-    { id: "view:install", label: "打开「精准安装 (预检)」搜索安装新技能", tag: "安装" },
-    { id: "theme:periwinkle", label: "切换空间主题：Periwinkle Mist（暮蓝紫浅色）", tag: "主题" },
-    { id: "theme:sunset", label: "切换空间主题：Sunset Peach（桃霞暖浅色）", tag: "主题" },
-    { id: "theme:glacier", label: "切换空间主题：Seafoam Glacier（冰川青浅色）", tag: "主题" },
-    { id: "theme:midnight", label: "切换空间主题：Midnight Aurora（深空极光）", tag: "主题" },
-    { id: "theme:ember", label: "切换空间主题：Obsidian Ember（余烬暗色）", tag: "主题" },
+    { id: "view:heatmap", label: "打开「调用统计」查看近 30 天使用分布", tag: "视图" },
+    { id: "action:telemetry", label: "重新扫描近 30 天本机会话日志", tag: "统计" },
+    { id: "action:discover", label: "批量查找未关联技能的 GitHub 仓库", tag: "仓库" },
+    { id: "action:check", label: "检查全部技能上游更新", tag: "更新" },
+    { id: "view:doctor", label: "打开「健康体检」排查兼容与格式问题", tag: "体检" },
+    { id: "view:install", label: "打开「安装技能」搜索或粘贴 GitHub 链接", tag: "安装" },
+    { id: "view:stashed", label: "打开「暂存柜」查看已暂存技能", tag: "暂存" },
+    { id: "theme:periwinkle", label: "切换外观：浅紫（默认浅色）", tag: "外观" },
+    { id: "theme:sunset", label: "切换外观：暖桃（浅色）", tag: "外观" },
+    { id: "theme:glacier", label: "切换外观：冰青（浅色）", tag: "外观" },
+    { id: "theme:midnight", label: "切换外观：深空（暗色）", tag: "外观" },
+    { id: "theme:ember", label: "切换外观：余烬（暗色）", tag: "外观" },
   ];
 
   const items = [];
@@ -1306,7 +1418,7 @@ function renderCmdList(query) {
       items.push({
         id: `peek:${s.name}`,
         label: `${s.name}${s.source.repo ? ` · ${s.source.repo}` : ""}`,
-        tag: s.activeAgents.length > 0 ? "Peek" : "Stash",
+        tag: s.activeAgents.length > 0 ? "详情" : "已暂存",
       });
     }
   }
@@ -1316,14 +1428,27 @@ function renderCmdList(query) {
     }
   }
 
+  state.cmdItems = items.slice(0, 14);
+  if (state.cmdActiveIndex >= state.cmdItems.length) state.cmdActiveIndex = 0;
+
   $("#cmd-list").innerHTML =
-    items
-      .slice(0, 14)
+    state.cmdItems
       .map(
-        (it) =>
-          `<div class="cmd-item" data-cmd-exec="${esc(it.id)}"><span>${esc(it.label)}</span><span class="pill">${esc(it.tag)}</span></div>`
+        (it, idx) =>
+          `<div class="cmd-item ${idx === state.cmdActiveIndex ? "active" : ""}" data-cmd-exec="${esc(it.id)}" data-cmd-idx="${idx}"><span>${esc(it.label)}</span><span class="pill">${esc(it.tag)}</span></div>`
       )
       .join("") || `<div style="padding:18px;text-align:center;color:var(--muted)">无匹配命令或技能</div>`;
+}
+
+function moveCmdSelection(delta) {
+  if (!state.cmdItems.length) return;
+  state.cmdActiveIndex = (state.cmdActiveIndex + delta + state.cmdItems.length) % state.cmdItems.length;
+  const rows = document.querySelectorAll("#cmd-list .cmd-item");
+  rows.forEach((el, idx) => {
+    const active = idx === state.cmdActiveIndex;
+    el.classList.toggle("active", active);
+    if (active) el.scrollIntoView({ block: "nearest" });
+  });
 }
 
 function executeCmd(cmdId) {
@@ -1388,12 +1513,54 @@ function confirmAction({ title, desc, items = [], changelog = "", note = "", dan
     cancelBtn.onclick = () => cleanup(false);
     dlg.oncancel = (e) => { e.preventDefault(); cleanup(false); };
     dlg.showModal();
+    // Guard against accidental Enter on destructive confirmations
+    if (danger) {
+      setTimeout(() => cancelBtn.focus(), 10);
+    }
   });
 }
 
-async function toggleSkills(action, names, agents = undefined) {
+async function revertExactStashOps(reverseAction, changedOps) {
+  const endpoint = reverseAction === "stash" ? "/api/stash" : "/api/unstash";
+  const bySkill = new Map();
+  for (const op of changedOps) {
+    const arr = bySkill.get(op.skill) ?? [];
+    if (!arr.includes(op.agent)) arr.push(op.agent);
+    bySkill.set(op.skill, arr);
+  }
+  let lastReport = null;
+  let failed = 0;
+  for (const [skill, agents] of bySkill.entries()) {
+    try {
+      const data = await api(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ names: [skill], agents }),
+      });
+      lastReport = data.report;
+    } catch {
+      failed++;
+    }
+  }
+  if (lastReport) state.report = lastReport;
+  else await loadScan().catch(() => {});
+  renderAll();
+  if (state.drawerSkill) openDrawer(state.drawerSkill);
+  const verb = reverseAction === "stash" ? "已撤回并重新暂存" : "已撤回并恢复启用";
+  showToast(failed > 0 ? `${verb}部分技能，${failed} 项撤销失败` : `${verb} ${bySkill.size} 个技能`);
+}
+
+async function toggleSkills(action, names, agents = undefined, triggerBtn = null) {
   const endpoint = action === "stash" ? "/api/stash" : "/api/unstash";
   const reverseAction = action === "stash" ? "unstash" : "stash";
+  const prevChecked = triggerBtn?.getAttribute?.("aria-checked");
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.classList.add("is-busy");
+    if (prevChecked !== null && prevChecked !== undefined) {
+      triggerBtn.setAttribute("aria-checked", String(action !== "stash"));
+    }
+  }
   try {
     const data = await api(endpoint, {
       method: "POST",
@@ -1402,42 +1569,99 @@ async function toggleSkills(action, names, agents = undefined) {
     });
     state.report = data.report;
     state.selected.clear();
+    const chkAll = $("#check-all");
+    if (chkAll) chkAll.checked = false;
     renderAll();
     if (state.drawerSkill) openDrawer(state.drawerSkill);
-    $("#reload-banner").hidden = false;
-    const verb = action === "stash" ? "已暂存 (Stash)" : "已取出启用";
-    const label = names.length === 1 ? `「${names[0]}」` : `${names.length} 个技能`;
-    showToast(`${verb} ${label}（Agent 同步可能有数秒延迟）`, () => toggleSkills(reverseAction, names, agents));
+
+    const expectedAction = action === "stash" ? "stashed" : "restored";
+    const changedOps = (data.results || [])
+      .filter((r) => r.action === expectedAction)
+      .map((r) => ({ skill: r.skill, agent: r.agent }));
+    const changedSkills = Array.from(new Set(changedOps.map((x) => x.skill)));
+
+    if (changedOps.length === 0) {
+      showToast(action === "stash" ? "所选技能均已在暂存状态，未发生改动" : "所选技能均已启用，未发生改动");
+      return;
+    }
+
+    const verb = action === "stash" ? "已暂存" : "已恢复启用";
+    const label = changedSkills.length === 1 ? `「${changedSkills[0]}」` : `${changedSkills.length} 个技能`;
+    showToast(`${verb} ${label}（不删文件，工具将在下一轮同步）`, () => revertExactStashOps(reverseAction, changedOps));
   } catch (err) {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.classList.remove("is-busy");
+      if (prevChecked !== null && prevChecked !== undefined) {
+        triggerBtn.setAttribute("aria-checked", prevChecked);
+      }
+    }
     showToast(`操作失败：${err.message}`);
   }
 }
 
-async function runCheckUpdates() {
+async function runCheckUpdates(silent = false, targetNames = undefined) {
+  if (state.checkingUpdates && !targetNames) return;
+  const reqSeq = ++state.updateCheckSeq;
   const btn = $("#btn-check-updates");
   const txt = $("#btn-check-text");
-  btn.disabled = true;
-  txt.textContent = "检查中...";
+  if (!targetNames) {
+    state.checkingUpdates = true;
+    state.updatesError = null;
+    if (btn) btn.disabled = true;
+    if (txt) txt.textContent = "检查中...";
+    if (state.view === "updates") renderUpdatesView();
+  }
   try {
     const data = await api("/api/check-updates", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      body: JSON.stringify(targetNames ? { names: targetNames } : {}),
     });
-    state.updates = data.results;
+    // Discard stale responses superseded by newer checks or source mutations
+    if (reqSeq !== state.updateCheckSeq) return;
+    if (targetNames) {
+      for (const r of data.results || []) {
+        const idx = state.updates.findIndex((x) => x.name === r.name);
+        if (idx >= 0) state.updates[idx] = r;
+        else state.updates.push(r);
+      }
+    } else {
+      state.updates = data.results;
+      state.hasFullUpdateCheck = true;
+      state.updatesError = null;
+    }
     renderAll();
-    const avail = state.updates.filter((u) => u.status === "update-available").length;
-    showToast(avail > 0 ? `检查完成：发现 ${avail} 个技能有新版本` : "检查完成：已追踪技能全部为最新版");
+    if (!silent) {
+      const avail = state.updates.filter((u) => u.status === "update-available").length;
+      const errCount = state.updates.filter((u) => u.status === "error").length;
+      if (avail > 0 && errCount > 0) {
+        showToast(`检查完成：发现 ${avail} 个新版，另有 ${errCount} 个检查失败`);
+      } else if (avail > 0) {
+        showToast(`检查完成：发现 ${avail} 个技能有新版本`);
+      } else if (errCount > 0) {
+        showToast(`检查完成：${errCount} 个技能检查失败，其余均为最新版`);
+      } else {
+        showToast("检查完成：已关联技能全部为最新版");
+      }
+    }
   } catch (err) {
-    showToast(`检查失败：${err.message}`);
+    if (!targetNames && reqSeq === state.updateCheckSeq) {
+      state.updatesError = err.message;
+    }
+    if (!silent) showToast(`检查失败：${err.message}`);
   } finally {
-    btn.disabled = false;
-    txt.textContent = "检查更新";
+    if (!targetNames) {
+      state.checkingUpdates = false;
+      if (btn) btn.disabled = false;
+      if (txt) txt.textContent = "检查更新";
+      if (state.view === "updates") renderUpdatesView();
+    }
   }
 }
 
 async function runApplyUpdates(names, force = false) {
-  showToast(`正在为 ${names.length} 个技能创建备份并升级...`);
+  showToast(`正在为 ${names.length} 个技能自动备份并升级...`);
   try {
     const data = await api("/api/update", {
       method: "POST",
@@ -1445,26 +1669,27 @@ async function runApplyUpdates(names, force = false) {
       body: JSON.stringify({ names, force }),
     });
     state.report = data.report;
+    invalidateUpdatesFor(names);
     const snapData = await api("/api/snapshots").catch(() => ({ snapshots: state.snapshots }));
     state.snapshots = snapData.snapshots || [];
     const okCount = data.results.filter((r) => r.updated).length;
-    showToast(`升级完成：成功 ${okCount} / ${names.length} 个（旧版已自动备份至快照历史）`);
-    await runCheckUpdates();
+    showToast(`升级完成：成功 ${okCount} / ${names.length} 个（旧版已存入回滚快照）`);
+    await runCheckUpdates(true);
   } catch (err) {
     showToast(`升级失败：${err.message}`);
   }
 }
 
-async function runRefreshTelemetry() {
-  const btn = $("#btn-refresh-telemetry");
-  const txt = $("#btn-telemetry-text");
-  const hmBtn = $("#btn-heatmap-refresh");
-  btn.disabled = true;
-  txt.textContent = "扫描中...";
-  if (hmBtn) {
-    hmBtn.disabled = true;
-    hmBtn.textContent = "正在流式扫描近 30 天日志...";
+async function runRefreshTelemetry(silent = false) {
+  if (state.loadingTelemetry) return;
+  state.loadingTelemetry = true;
+  state.telemetryError = null;
+  const topBtn = $("#btn-heatmap-refresh-top");
+  if (topBtn) {
+    topBtn.disabled = true;
+    topBtn.textContent = "扫描日志中...";
   }
+  if (state.view === "heatmap") renderHeatmapView();
   try {
     const data = await api("/api/telemetry", {
       method: "POST",
@@ -1473,23 +1698,24 @@ async function runRefreshTelemetry() {
     });
     state.report = data.report;
     state.telemetry = data.summary;
+    state.telemetryError = null;
     renderAll();
-    const s = data.summary;
-    const coldCount = state.report.skills.filter(
-      (sk) => sk.activeAgents.length > 0 && (sk.hits30d ?? 0) === 0
-    ).length;
-    showToast(
-      `30 天调用热力已更新（新扫 ${s.filesScanned} / 缓存 ${s.filesCached} 日志，耗时 ${s.durationMs}ms）：${s.totalHits} 次总触发，${coldCount} 个零调用`
-    );
-  } catch (err) {
-    showToast(`调用统计失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    txt.textContent = state.report?.telemetryUpdatedAt ? "刷新热力" : "30天热力";
-    if (hmBtn) {
-      hmBtn.disabled = false;
-      hmBtn.textContent = "扫描 / 刷新 30 天日志";
+    if (!silent) {
+      const s = data.summary;
+      const coldCount = state.report.skills.filter(
+        (sk) => sk.activeAgents.length > 0 && (sk.hits30d ?? 0) === 0
+      ).length;
+      showToast(
+        `30 天统计已刷新（耗时 ${s.durationMs}ms）：共 ${s.totalHits} 次触发，${coldCount} 个未用技能`
+      );
     }
+  } catch (err) {
+    state.telemetryError = err.message;
+    if (!silent) showToast(`统计刷新失败：${err.message}`);
+  } finally {
+    state.loadingTelemetry = false;
+    updateCanvasActions();
+    if (state.view === "heatmap") renderHeatmapView();
   }
 }
 
@@ -1505,21 +1731,36 @@ function switchView(viewName) {
   $("#view-doctor").hidden = viewName !== "doctor";
   $("#view-install").hidden = viewName !== "install";
   updateCanvasTitle();
+  updateCanvasActions();
 
   if (viewName === "stashed") {
     state.filter = "stashed";
     document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
       b.classList.toggle("active", b.dataset.filter === "stashed")
     );
+    renderWhisperStrip();
     renderSkillsList();
-  } else if (viewName === "skills" && state.filter === "stashed") {
-    state.filter = "all";
-    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
-      b.classList.toggle("active", b.dataset.filter === "all")
-    );
+  } else if (viewName === "skills") {
+    if (state.filter === "stashed") {
+      state.filter = "all";
+      document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
+        b.classList.toggle("active", b.dataset.filter === "all")
+      );
+    }
+    renderWhisperStrip();
     renderSkillsList();
   } else if (viewName === "heatmap") {
     renderHeatmapView();
+    if (!state.telemetry && !state.loadingTelemetry && !state.telemetryError) {
+      runRefreshTelemetry(true);
+    }
+  } else if (viewName === "updates") {
+    renderUpdatesView();
+    if (!state.hasFullUpdateCheck && !state.checkingUpdates && !state.updatesError) {
+      runCheckUpdates(true);
+    }
+  } else if (viewName === "doctor") {
+    renderDoctorView();
   }
 }
 
@@ -1531,6 +1772,7 @@ const bindState = {
   manualEdited: false,
   discoveredCandidates: [],
   pickedRepo: null,
+  detectSeq: 0,
 };
 
 const batchDiscoverState = {
@@ -1667,7 +1909,7 @@ function applyDiscoveredCandidateToForm(cand, showStatus = true) {
     bindState.detectedSubpath = null;
     bindState.manualEdited = false;
     if (showStatus) {
-      showDetectStatus(`已填入 ${cand.repo}，可点「识别子目录」或直接点「确认关联」。`, "warn");
+      showDetectStatus(`已填入 ${cand.repo}，可点「重新识别」或直接点「确认关联」。`, "warn");
     }
   }
   renderSingleDiscoverCandidates({
@@ -1704,15 +1946,20 @@ async function runSingleDiscover(name) {
     statusEl.textContent = `自动查找失败：${err.message}`;
   } finally {
     btn.disabled = false;
-    btn.textContent = "自动查找候选源";
+    btn.textContent = "自动查找仓库";
   }
 }
 
 function openBindModal(name, repo, subpath, autoDiscover = false) {
   resetBindDetectUI();
+  bindState.detectSeq++;
   $("#bind-skill-name").textContent = name;
   $("#bind-repo").value = repo || "";
   $("#bind-subpath").value = subpath || "";
+  const sk = state.report?.skills?.find((s) => s.name === name);
+  const isUserBound = sk?.source?.provider === "user-registry";
+  const unbindBtn = $("#bind-unbind-btn");
+  if (unbindBtn) unbindBtn.hidden = !isUserBound;
   if (subpath) {
     bindState.detectedSubpath = subpath;
     bindState.manualEdited = true;
@@ -1729,9 +1976,10 @@ async function runBindDetect() {
     showDetectStatus("请先输入 GitHub 仓库地址。", "warn");
     return;
   }
+  const reqSeq = ++bindState.detectSeq;
   const btn = $("#bind-detect-btn");
   btn.disabled = true;
-  btn.textContent = "扫描中...";
+  btn.textContent = "识别中...";
   showDetectStatus(`正在扫描仓库，寻找「${name}」对应的 SKILL.md...`);
   $("#bind-candidates").hidden = true;
   try {
@@ -1740,6 +1988,15 @@ async function runBindDetect() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, repo }),
     });
+    if (
+      reqSeq !== bindState.detectSeq ||
+      !$("#bind-dialog").open ||
+      $("#bind-skill-name").textContent !== name ||
+      $("#bind-repo").value.trim() !== repo ||
+      bindState.manualEdited
+    ) {
+      return;
+    }
     if (data.matchedSubpath !== null && data.matchedSubpath !== undefined) {
       bindState.detectedSubpath = data.matchedSubpath;
       bindState.manualEdited = true;
@@ -1754,10 +2011,13 @@ async function runBindDetect() {
       showDetectStatus(`未在 ${data.repo} 中扫描到 SKILL.md，请确认地址或手动填写。`, "danger");
     }
   } catch (err) {
+    if (reqSeq !== bindState.detectSeq) return;
     showDetectStatus(`识别失败：${err.message}`, "danger");
   } finally {
-    btn.disabled = false;
-    btn.textContent = "识别子目录";
+    if (reqSeq === bindState.detectSeq) {
+      btn.disabled = false;
+      btn.textContent = "重新识别";
+    }
   }
 }
 
@@ -1902,9 +2162,37 @@ async function confirmBatchDiscoverBind() {
     $("#discover-dialog").close();
     renderAll();
     if (state.drawerSkill) openDrawer(state.drawerSkill);
-    const okN = (data.bound || []).length;
+    const boundItems = data.bound || [];
+    const prevBindings = data.previousBindings || [];
+    const okN = boundItems.length;
     const failN = (data.failed || []).length;
-    showToast(failN > 0 ? `已确认关联 ${okN} 个技能，${failN} 个需要手动指定子目录` : `已确认关联 ${okN} 个技能`);
+    if (okN > 0) invalidateUpdatesFor(boundItems.map((b) => b.name));
+    renderAll();
+    if (state.drawerSkill) openDrawer(state.drawerSkill);
+    showToast(
+      failN > 0 ? `已关联 ${okN} 个技能，${failN} 个需手动选目录` : `已关联 ${okN} 个技能，正在后台检查更新...`,
+      prevBindings.length > 0
+        ? async () => {
+            try {
+              const res = await api("/api/restore-binding", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ items: prevBindings }),
+              });
+              state.report = res.report;
+              invalidateUpdatesFor(prevBindings.map((x) => x.name));
+              renderAll();
+              if (state.drawerSkill) openDrawer(state.drawerSkill);
+              showToast(`已撤销 ${res.restoredCount ?? prevBindings.length} 项仓库关联`);
+            } catch (err) {
+              showToast(`撤销关联失败：${err.message}`);
+            }
+          }
+        : null
+    );
+    if (okN > 0) {
+      runCheckUpdates(true, boundItems.map((b) => b.name));
+    }
   } catch (err) {
     showToast(`批量关联失败：${err.message}`);
     updateBatchDiscoverFooter();
@@ -1920,14 +2208,14 @@ async function openDiffPreviewModal(skillName, force = false) {
   diffPreviewState.skill = skillName;
   diffPreviewState.force = force;
   const dlg = $("#diff-dialog");
-  $("#diff-title").textContent = `升级前 Diff 与增量风险预览 · ${skillName}`;
+  $("#diff-title").textContent = `查看文件变更与风险提示 · ${skillName}`;
   $("#diff-sub-badges").innerHTML = "";
   $("#diff-content").hidden = true;
   $("#diff-loading").hidden = false;
   const applyBtn = $("#diff-apply-btn");
   applyBtn.disabled = true;
   applyBtn.className = force ? "btn btn-danger" : "btn btn-primary";
-  applyBtn.textContent = force ? "先备份并覆盖升级" : "确认安全升级";
+  applyBtn.textContent = force ? "先备份并覆盖升级" : "确认升级";
   dlg.showModal();
 
   try {
@@ -2064,7 +2352,39 @@ async function runRollbackSnapshot(snapshotId, skillName) {
 /* ============================================================
    PHASE 4: RESTRAINED PRECISION INSTALL
    ============================================================ */
-const installPreviewState = { preview: null, hasExactOverlap: false };
+const installPreviewState = {
+  preview: null,
+  hasExactOverlap: false,
+  needsRiskAck: false,
+  installing: false,
+  reqSeq: 0,
+};
+
+function syncInstallConfirmButton() {
+  const confirmBtn = $("#inst-prev-confirm");
+  const ack = $("#inst-risk-ack");
+  if (installPreviewState.installing || !installPreviewState.preview) {
+    confirmBtn.disabled = true;
+    return;
+  }
+  confirmBtn.disabled = installPreviewState.needsRiskAck && !ack.checked;
+}
+
+function precheckInstallAgents() {
+  const activeByAgent = state.report?.summary?.byAgentActive || {};
+  const defaults = new Set();
+  if (state.agent !== "all") {
+    defaults.add(state.agent);
+  } else {
+    for (const id of ["agents", "claude", "codex", "gemini"]) {
+      if ((activeByAgent[id] ?? 0) > 0) defaults.add(id);
+    }
+    if (defaults.size === 0) defaults.add("agents");
+  }
+  document.querySelectorAll("#inst-agent-checks input[type='checkbox']").forEach((el) => {
+    el.checked = defaults.has(el.value);
+  });
+}
 
 async function runInstallSearch(e) {
   e.preventDefault();
@@ -2125,22 +2445,28 @@ async function runInstallSearch(e) {
     listEl.innerHTML = `<div class="empty-state">检索失败：${esc(err.message)}</div>`;
   } finally {
     btn.disabled = false;
-    btn.textContent = "检索候选";
+    btn.textContent = "搜索技能";
   }
 }
 
 async function openInstallPreviewModal(repo, skillName) {
+  const reqSeq = ++installPreviewState.reqSeq;
   installPreviewState.preview = null;
   installPreviewState.hasExactOverlap = false;
+  installPreviewState.needsRiskAck = false;
+  installPreviewState.installing = false;
   const dlg = $("#install-preview-dialog");
   $("#inst-prev-title").textContent = `安装前预检 · ${skillName || repo}`;
   $("#inst-prev-badges").innerHTML = "";
   $("#inst-prev-content").hidden = true;
   $("#inst-prev-loading").hidden = false;
+  $("#inst-risk-ack-wrap").hidden = true;
+  $("#inst-risk-ack").checked = false;
+  precheckInstallAgents();
   const confirmBtn = $("#inst-prev-confirm");
   confirmBtn.disabled = true;
   confirmBtn.className = "btn btn-primary";
-  confirmBtn.textContent = "确认单源安装";
+  confirmBtn.textContent = "确认安装";
   dlg.showModal();
 
   try {
@@ -2149,16 +2475,19 @@ async function openInstallPreviewModal(repo, skillName) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ repo, skillName }),
     });
+    if (reqSeq !== installPreviewState.reqSeq || !dlg.open) return;
     const p = data.preview;
     installPreviewState.preview = p;
     installPreviewState.hasExactOverlap = (p.overlaps || []).some((o) => o.kind === "exact-name");
+    const hasHighRisk = (p.risks || []).some((r) => r.severity === "HIGH");
+    installPreviewState.needsRiskAck = installPreviewState.hasExactOverlap || hasHighRisk;
 
     $("#inst-prev-title").textContent = `安装前预检 · ${p.skillName}`;
     $("#inst-prev-badges").innerHTML = `
       <span class="pill" style="font-family:var(--font-mono)">${esc(p.repo)}${p.subpath ? "/" + esc(p.subpath) : ""}</span>
       <span class="pill trigger-auto">${p.trackUsed === "release" ? "Release 正式版" : "main 分支"}</span>
       <span class="pill" style="font-family:var(--font-mono)">${esc(p.remoteVersion ?? p.remoteCommitSha)}</span>
-      <span class="pill ${p.hasScripts ? "warn" : ""}">${p.hasScripts ? `含可执行脚本 (${p.scriptFiles.length})` : "纯文档 SOP"}</span>
+      <span class="pill ${p.hasScripts ? "warn" : ""}">${p.hasScripts ? `含可执行脚本 (${p.scriptFiles.length})` : "纯文档指南"}</span>
       <span class="pill">${p.fileCount} 文件 · ${p.lineCount} 行</span>
     `;
 
@@ -2214,11 +2543,21 @@ async function openInstallPreviewModal(repo, skillName) {
     if (installPreviewState.hasExactOverlap) {
       confirmBtn.className = "btn btn-danger";
       confirmBtn.textContent = "先备份并覆盖安装";
+    } else if (installPreviewState.needsRiskAck) {
+      confirmBtn.className = "btn btn-danger";
+      confirmBtn.textContent = "确认知晓风险并安装";
     }
-    confirmBtn.disabled = false;
+    if (installPreviewState.needsRiskAck) {
+      $("#inst-risk-ack-wrap").hidden = false;
+      $("#inst-risk-ack-text").textContent = installPreviewState.hasExactOverlap
+        ? "我已确认覆盖本机同名技能（旧版将自动备份至回滚快照）"
+        : "我已阅读上述高风险脚本提示，确认继续安装";
+    }
+    syncInstallConfirmButton();
     $("#inst-prev-loading").hidden = true;
     $("#inst-prev-content").hidden = false;
   } catch (err) {
+    if (reqSeq !== installPreviewState.reqSeq || !dlg.open) return;
     $("#inst-prev-loading").hidden = true;
     $("#inst-prev-content").hidden = false;
     $("#inst-prev-overlaps").innerHTML = `<div class="empty-state">预检失败：${esc(err.message)}</div>`;
@@ -2228,16 +2567,22 @@ async function openInstallPreviewModal(repo, skillName) {
 }
 
 async function confirmInstallFromPreview() {
+  if (installPreviewState.installing) return;
   const p = installPreviewState.preview;
   if (!p) return;
+  if (installPreviewState.needsRiskAck && !$("#inst-risk-ack").checked) {
+    showToast("请先勾选风险/覆盖确认框");
+    return;
+  }
   const agents = Array.from(document.querySelectorAll("#inst-agent-checks input:checked")).map((el) => el.value);
   if (agents.length === 0) {
     showToast("请至少选择一个目标 AI 工具");
     return;
   }
+  installPreviewState.installing = true;
   const btn = $("#inst-prev-confirm");
   btn.disabled = true;
-  btn.textContent = "正在单源安装...";
+  btn.textContent = "正在安装...";
   try {
     const data = await api("/api/install", {
       method: "POST",
@@ -2248,31 +2593,68 @@ async function confirmInstallFromPreview() {
         subpath: p.subpath,
         agents,
         overwrite: installPreviewState.hasExactOverlap,
+        expectedCommitSha: p.remoteCommitFullSha,
       }),
     });
     state.report = data.report;
+    invalidateUpdatesFor([p.skillName]);
+    installPreviewState.reqSeq++;
     $("#install-preview-dialog").close();
     renderAll();
-    showToast(data.result?.message || `已安全安装「${p.skillName}」`);
+    showToast(data.result?.message || `已安装「${p.skillName}」`);
   } catch (err) {
     showToast(`安装失败：${err.message}`);
+    btn.textContent = installPreviewState.hasExactOverlap
+      ? "先备份并覆盖安装"
+      : installPreviewState.needsRiskAck
+        ? "确认知晓风险并安装"
+        : "确认安装";
+  } finally {
+    installPreviewState.installing = false;
+    syncInstallConfirmButton();
+  }
+}
+
+async function runDoctorFixAll() {
+  const items = getAutoFixableDefects();
+  if (items.length === 0) return;
+  const btn = $("#btn-doctor-fix-all-top");
+  btn.disabled = true;
+  btn.textContent = "修复中...";
+  try {
+    const data = await api("/api/doctor-fix", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
+    });
+    state.report = data.report;
+    renderAll();
+    showToast(data.message || `已修复 ${items.length} 项体检问题`);
+  } catch (err) {
+    showToast(`批量修复失败：${err.message}`);
+  } finally {
     btn.disabled = false;
-    btn.textContent = installPreviewState.hasExactOverlap ? "先备份并覆盖安装" : "确认单源安装";
+    updateCanvasActions();
   }
 }
 
 /* ============================================================
    EVENT BINDINGS
    ============================================================ */
-function selectAgentSpace(agent, spaceTheme = null) {
+function selectAgentSpace(agent, spaceTheme = null, targetView = "skills") {
+  if (state.agent !== agent) {
+    state.selected.clear();
+    const chkAll = $("#check-all");
+    if (chkAll) chkAll.checked = false;
+  }
   state.agent = agent;
   document.querySelectorAll("#fav-agents .fav-tile").forEach((t) =>
     t.classList.toggle("active", t.dataset.agent === agent)
   );
   $("#btn-agent-gemini").classList.toggle("active", agent === "gemini");
   if (spaceTheme) setArcTheme(spaceTheme);
-  switchView("skills");
-  renderSkillsList();
+  if (targetView) switchView(targetView);
+  else renderSkillsList();
 }
 
 document.querySelectorAll("#fav-agents .fav-tile").forEach((tile) => {
@@ -2287,29 +2669,73 @@ document.querySelectorAll("#nav-views .arc-nav-item").forEach((btn) => {
 document.querySelectorAll("#theme-dots .space-dot-btn").forEach((btn) => {
   btn.addEventListener("click", () => setArcTheme(btn.dataset.theme));
 });
-$("#toggle-grain").addEventListener("click", () => setArcGrain(!state.grain));
 
+$("#meta-goto-active").addEventListener("click", () => {
+  state.filter = "active";
+  document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
+    b.classList.toggle("active", b.dataset.filter === "active")
+  );
+  switchView("skills");
+});
 $("#meta-goto-stashed").addEventListener("click", () => switchView("stashed"));
 $("#meta-goto-updates").addEventListener("click", () => switchView("updates"));
 $("#meta-goto-doctor").addEventListener("click", () => switchView("doctor"));
-$("#reload-banner-close").addEventListener("click", () => { $("#reload-banner").hidden = true; });
 
 $("#open-cmd").addEventListener("click", openCmdPalette);
 $("#cmd-modal").addEventListener("click", (e) => { if (e.target.id === "cmd-modal") closeCmdPalette(); });
-$("#cmd-input").addEventListener("input", (e) => renderCmdList(e.target.value));
+$("#cmd-input").addEventListener("input", (e) => {
+  state.cmdActiveIndex = 0;
+  renderCmdList(e.target.value);
+});
+$("#cmd-input").addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    moveCmdSelection(1);
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    moveCmdSelection(-1);
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    const active = state.cmdItems[state.cmdActiveIndex];
+    if (active) executeCmd(active.id);
+  }
+});
 $("#cmd-list").addEventListener("click", (e) => {
   const it = e.target.closest("[data-cmd-exec]");
   if (it) executeCmd(it.dataset.cmdExec);
+});
+$("#cmd-list").addEventListener("mousemove", (e) => {
+  const it = e.target.closest("[data-cmd-idx]");
+  if (!it) return;
+  const idx = Number.parseInt(it.dataset.cmdIdx, 10);
+  if (!Number.isNaN(idx) && idx !== state.cmdActiveIndex) {
+    state.cmdActiveIndex = idx;
+    document.querySelectorAll("#cmd-list .cmd-item").forEach((el, i) =>
+      el.classList.toggle("active", i === idx)
+    );
+  }
 });
 
 $("#drawer-close").addEventListener("click", closeDrawer);
 $("#peek-modal").addEventListener("click", (e) => { if (e.target.id === "peek-modal") closeDrawer(); });
 
 document.addEventListener("keydown", (e) => {
+  const tag = document.activeElement?.tagName;
+  const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
     openCmdPalette();
+  } else if (e.key === "/" && !inInput && (state.view === "skills" || state.view === "stashed")) {
+    e.preventDefault();
+    $("#search-input")?.focus();
   } else if (e.key === "Escape") {
+    if (document.activeElement === $("#search-input") && $("#search-input").value) {
+      $("#search-input").value = "";
+      state.search = "";
+      renderSkillsList();
+      return;
+    }
     closeCmdPalette();
     if (state.drawerSkill) closeDrawer();
   }
@@ -2362,10 +2788,10 @@ async function promptStashAllCold() {
     .map((s) => s.name);
   if (names.length === 0) return;
   const ok = await confirmAction({
-    title: `确认一键暂存全部 ${names.length} 个近 30 天零调用技能？`,
-    desc: "它们将安全收进 ~/.skill-master/stash/ 暂存柜（不删文件），帮你降低隐式路由噪音，随时可一键取出。",
+    title: `确认暂存全部 ${names.length} 个近 30 天未使用的技能？`,
+    desc: "它们将被移入暂存柜（不删任何文件），可降低模型触发干扰，随时可一键恢复。",
     items: names,
-    note: "提示：随时可在「暂存柜 (Stash)」页一键原样恢复。",
+    note: "随时可在左侧「暂存柜」一键原样恢复。",
     okText: `确认暂存 (${names.length})`,
   });
   if (ok) toggleSkills("stash", names);
@@ -2378,38 +2804,26 @@ $("#btn-restore-all-stashed").addEventListener("click", async () => {
   const names = state.report.skills.filter((s) => s.stashedAgents.length > 0).map((s) => s.name);
   if (names.length === 0) return;
   const ok = await confirmAction({
-    title: `确认一键取出全部 ${names.length} 个已暂存技能？`,
-    desc: "它们将原样恢复到各自的 Agent 技能目录中（Junction 链接自动重建）。",
+    title: `确认恢复全部 ${names.length} 个已暂存技能？`,
+    desc: "它们将原样恢复到各自的 AI 工具目录中。",
     items: names,
-    note: "提示：磁盘操作立即完成，Agent 后台监听与缓存同步可能有数秒延迟。",
-    okText: "确认取出启用",
+    okText: "确认恢复启用",
   });
   if (ok) toggleSkills("unstash", names);
 });
 
-$("#btn-batch-stash").addEventListener("click", async () => {
+// User explicitly checked these items -> execute directly with 8s Toast Undo (no interrupting modal)
+$("#btn-batch-stash").addEventListener("click", () => {
   const names = Array.from(state.selected);
   if (names.length === 0) return;
   const agents = state.agent !== "all" ? [state.agent] : undefined;
-  const ok = await confirmAction({
-    title: `确认批量暂存这 ${names.length} 个技能？`,
-    desc: "暂存不会删除文件，目录将安全收进 ~/.skill-master/stash/（Junction 仅摘链接不碰源仓）。",
-    items: names,
-    okText: "确认暂存 (Stash)",
-  });
-  if (ok) toggleSkills("stash", names, agents);
+  toggleSkills("stash", names, agents);
 });
-$("#btn-batch-unstash").addEventListener("click", async () => {
+$("#btn-batch-unstash").addEventListener("click", () => {
   const names = Array.from(state.selected);
   if (names.length === 0) return;
   const agents = state.agent !== "all" ? [state.agent] : undefined;
-  const ok = await confirmAction({
-    title: `确认批量取出并启用这 ${names.length} 个技能？`,
-    desc: "所选技能将原样恢复到各自的 Agent 技能目录。",
-    items: names,
-    okText: "确认取出启用",
-  });
-  if (ok) toggleSkills("unstash", names, agents);
+  toggleSkills("unstash", names, agents);
 });
 $("#btn-batch-clear").addEventListener("click", () => {
   state.selected.clear();
@@ -2418,25 +2832,23 @@ $("#btn-batch-clear").addEventListener("click", () => {
 });
 
 $("#btn-refresh").addEventListener("click", () => loadScan().then(() => showToast("已重新扫描本机技能")));
-$("#btn-refresh-telemetry").addEventListener("click", runRefreshTelemetry);
-$("#btn-heatmap-refresh").addEventListener("click", runRefreshTelemetry);
-$("#btn-check-updates").addEventListener("click", runCheckUpdates);
-$("#btn-check-updates-2").addEventListener("click", runCheckUpdates);
-$("#btn-update-all").addEventListener("click", async () => {
+$("#btn-heatmap-refresh-top").addEventListener("click", () => runRefreshTelemetry(false));
+$("#btn-doctor-fix-all-top").addEventListener("click", runDoctorFixAll);
+$("#btn-check-updates").addEventListener("click", () => runCheckUpdates(false));
+$("#btn-update-all-top").addEventListener("click", async () => {
   const names = state.updates.filter((u) => u.status === "update-available").map((u) => u.name);
   if (names.length === 0) return;
   const ok = await confirmAction({
-    title: `确认一键安全升级全部 ${names.length} 个技能？`,
-    desc: "将逐个从各自对应的上游仓库拉取最新版本。",
+    title: `确认升级全部 ${names.length} 个可更新技能？`,
+    desc: "将逐个拉取上游最新版本并同步到所有工具目录。",
     items: names,
-    note: "安全保障：每个技能升级前都会自动创建回滚快照（~/.skill-master/snapshots/），并跳过已被本地修改的受保护技能。",
-    okText: `确认升级 ${names.length} 个`,
+    note: "每个技能升级前都会自动保存回滚快照，并跳过你在本地修改过的技能。",
+    okText: `确认升级 (${names.length})`,
   });
   if (ok) runApplyUpdates(names, false);
 });
 
 $("#btn-discover-batch").addEventListener("click", openBatchDiscoverModal);
-$("#btn-discover-batch-2").addEventListener("click", openBatchDiscoverModal);
 $("#discover-cancel").addEventListener("click", () => $("#discover-dialog").close());
 $("#discover-close-x").addEventListener("click", () => $("#discover-dialog").close());
 $("#discover-confirm-btn").addEventListener("click", confirmBatchDiscoverBind);
@@ -2478,9 +2890,57 @@ $("#bind-discover-list").addEventListener("click", (e) => {
   const cand = bindState.discoveredCandidates[Number.parseInt(btn.dataset.pickDiscovered, 10)];
   if (cand) applyDiscoveredCandidateToForm(cand, true);
 });
+let bindAutoDetectTimer = null;
 $("#bind-repo").addEventListener("input", () => {
   bindState.detectedSubpath = null;
   bindState.manualEdited = false;
+  bindState.detectSeq++;
+  $("#bind-subpath").value = "";
+  $("#bind-candidates").hidden = true;
+  clearTimeout(bindAutoDetectTimer);
+  const raw = $("#bind-repo").value.trim();
+  if (/^(https?:\/\/github\.com\/[^/\s]+\/[^/\s]+(\/.*)?|[^/\s]+\/[^/\s]+)$/.test(raw)) {
+    bindAutoDetectTimer = setTimeout(() => {
+      if ($("#bind-dialog").open && $("#bind-repo").value.trim() === raw && !bindState.manualEdited) {
+        runBindDetect();
+      }
+    }, 650);
+  }
+});
+$("#bind-unbind-btn").addEventListener("click", async () => {
+  const name = $("#bind-skill-name").textContent;
+  if (!name) return;
+  try {
+    const data = await api("/api/unbind", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    const prevBinding = data.previousBinding ?? null;
+    state.report = data.report;
+    invalidateUpdatesFor([name]);
+    $("#bind-dialog").close();
+    renderAll();
+    if (state.drawerSkill === name) openDrawer(name);
+    showToast(`已解除「${name}」的手动仓库关联`, prevBinding ? async () => {
+      try {
+        const r = await api("/api/restore-binding", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, binding: prevBinding }),
+        });
+        state.report = r.report;
+        invalidateUpdatesFor([name]);
+        renderAll();
+        if (state.drawerSkill === name) openDrawer(name);
+        showToast(`已恢复「${name}」原有的仓库关联`);
+      } catch (err) {
+        showToast(`恢复关联失败：${err.message}`);
+      }
+    } : null);
+  } catch (err) {
+    showDetectStatus(`解除关联失败：${err.message}`, "danger");
+  }
 });
 $("#bind-subpath").addEventListener("input", () => {
   bindState.manualEdited = true;
@@ -2523,11 +2983,29 @@ $("#bind-form").addEventListener("submit", async (e) => {
       return;
     }
     state.report = data.report;
+    const prevBinding = data.previousBinding ?? null;
+    invalidateUpdatesFor([name]);
     $("#bind-dialog").close();
     renderAll();
     if (state.drawerSkill === name) openDrawer(name);
     const subLabel = data.binding.subpath ? `/${data.binding.subpath}` : "（根目录）";
-    showToast(`已关联「${name}」→ ${data.binding.repo}${subLabel}`);
+    showToast(`已关联「${name}」→ ${data.binding.repo}${subLabel}`, async () => {
+      try {
+        const r = await api("/api/restore-binding", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, binding: prevBinding }),
+        });
+        state.report = r.report;
+        invalidateUpdatesFor([name]);
+        renderAll();
+        if (state.drawerSkill === name) openDrawer(name);
+        showToast(prevBinding ? `已恢复「${name}」原有仓库关联` : `已撤销「${name}」的仓库关联`);
+      } catch (err) {
+        showToast(`撤销关联失败：${err.message}`);
+      }
+    });
+    runCheckUpdates(true, [name]);
   } catch (err) {
     showDetectStatus(`关联失败：${err.message}`, "danger");
   } finally {
@@ -2544,21 +3022,27 @@ $("#diff-apply-btn").addEventListener("click", () => {
   runApplyUpdates([diffPreviewState.skill], diffPreviewState.force);
 });
 
+const closeInstallPreview = () => {
+  installPreviewState.reqSeq++;
+  $("#install-preview-dialog").close();
+};
 $("#install-search-form").addEventListener("submit", runInstallSearch);
-$("#inst-prev-cancel").addEventListener("click", () => $("#install-preview-dialog").close());
-$("#inst-prev-close-x").addEventListener("click", () => $("#install-preview-dialog").close());
+$("#inst-prev-cancel").addEventListener("click", closeInstallPreview);
+$("#inst-prev-close-x").addEventListener("click", closeInstallPreview);
+$("#install-preview-dialog").addEventListener("cancel", () => { installPreviewState.reqSeq++; });
 $("#inst-prev-confirm").addEventListener("click", confirmInstallFromPreview);
+$("#inst-risk-ack").addEventListener("change", syncInstallConfirmButton);
 
 $("#toast-undo").addEventListener("click", () => {
   if (state.lastUndo) {
     const fn = state.lastUndo;
     state.lastUndo = null;
     $("#toast").hidden = true;
-    fn();
+    Promise.resolve(fn()).catch((err) => showToast(`撤销失败：${err?.message ?? err}`));
   }
 });
 
-// Delegated global clicks
+// Unified delegated global clicks (specific interactive controls MUST be checked before container rows/headers)
 document.addEventListener("click", (e) => {
   const chk = e.target.closest(".row-check");
   if (chk) {
@@ -2568,9 +3052,41 @@ document.addEventListener("click", (e) => {
     return;
   }
 
+  const resetFiltersBtn = e.target.closest("[data-reset-filters]");
+  if (resetFiltersBtn) {
+    state.search = "";
+    $("#search-input").value = "";
+    if (state.view === "stashed") {
+      state.filter = "stashed";
+      if (state.agent !== "all") selectAgentSpace("all", null, "stashed");
+      else renderSkillsList();
+      return;
+    }
+    state.filter = "all";
+    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
+      b.classList.toggle("active", b.dataset.filter === "all")
+    );
+    if (state.agent !== "all") selectAgentSpace("all", null, "skills");
+    else renderSkillsList();
+    return;
+  }
+
+  const runCheckBtn = e.target.closest("[data-run-check-updates]");
+  if (runCheckBtn) {
+    runCheckUpdates(false);
+    return;
+  }
+
+  const retryTelBtn = e.target.closest("[data-retry-telemetry]");
+  if (retryTelBtn) {
+    runRefreshTelemetry(false);
+    return;
+  }
+
   const hmDay = e.target.closest("[data-hm-day]");
   if (hmDay) {
-    state.selectedDay = hmDay.dataset.hmDay;
+    const clicked = hmDay.dataset.hmDay;
+    state.selectedDay = state.selectedDay === clicked ? null : clicked;
     renderHeatmapView();
     return;
   }
@@ -2582,9 +3098,27 @@ document.addEventListener("click", (e) => {
     state.filter = "all";
     state.search = "";
     $("#search-input").value = "";
+    // Ensure suite grouping mode is active so suite header renders and scrolls into view
+    if (state.groupMode !== "suite") {
+      state.groupMode = "suite";
+      document.querySelectorAll("#group-mode-toggle .arc-tab").forEach((b) =>
+        b.classList.toggle("active", b.dataset.groupMode === "suite")
+      );
+    }
+    // Auto-switch to "all" space if current Agent space has fewer than 2 skills in this suite (and clear stale batch selection)
+    if (state.agent !== "all") {
+      const countInSpace = state.report.skills.filter(
+        (sk) => getSuiteKey(sk) === key && (sk.activeAgents.includes(state.agent) || sk.stashedAgents.includes(state.agent))
+      ).length;
+      if (countInSpace < 2) {
+        selectAgentSpace("all", null, null);
+      }
+    }
     switchView("skills");
     renderSkillsList();
-    const targetEl = document.querySelector(`[data-toggle-suite="${CSS.escape(key)}"]`);
+    const targetEl =
+      document.querySelector(`[data-toggle-suite="${CSS.escape(key)}"]`) ||
+      document.querySelector(".arc-row");
     if (targetEl) targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
     return;
   }
@@ -2592,6 +3126,7 @@ document.addEventListener("click", (e) => {
   const toggle = e.target.closest("[data-toggle-skill]");
   if (toggle) {
     e.stopPropagation();
+    if (toggle.disabled) return;
     const skillName = toggle.dataset.toggleSkill;
     const isOn = toggle.dataset.currentlyOn === "true";
     const specificAgent = toggle.dataset.toggleAgent
@@ -2599,7 +3134,7 @@ document.addEventListener("click", (e) => {
       : state.agent !== "all"
         ? [state.agent]
         : undefined;
-    toggleSkills(isOn ? "stash" : "unstash", [skillName], specificAgent);
+    toggleSkills(isOn ? "stash" : "unstash", [skillName], specificAgent, toggle);
     return;
   }
 
@@ -2627,6 +3162,9 @@ document.addEventListener("click", (e) => {
   const docFix = e.target.closest("[data-doctor-fix]");
   if (docFix) {
     e.stopPropagation();
+    if (docFix.disabled) return;
+    docFix.disabled = true;
+    docFix.textContent = "修复中...";
     api("/api/doctor-fix", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2637,7 +3175,11 @@ document.addEventListener("click", (e) => {
         renderAll();
         showToast(data.message || "已修复");
       })
-      .catch((err) => showToast(`修复失败：${err.message}`));
+      .catch((err) => {
+        docFix.disabled = false;
+        docFix.textContent = "一键修复";
+        showToast(`修复失败：${err.message}`);
+      });
     return;
   }
 
@@ -2665,12 +3207,12 @@ document.addEventListener("click", (e) => {
         ? `${info.localSha ?? "local"} → ${info.remoteSha}`
         : "最新版";
     confirmAction({
-      title: `确认安全升级「${name}」（${verJump}）？`,
+      title: `确认升级「${name}」（${verJump}）？`,
       desc: info?.source?.repo
         ? `来源：${info.source.repo}（${info.trackUsed === "release" ? "Release 正式版" : "main 分支"}）。`
-        : "将从上游源拉取最新版本。",
+        : "将从上游仓库拉取最新版本。",
       changelog: info?.releaseNotes || info?.remoteCommitMessage || "",
-      note: "安全保障：写入前自动备份快照至 ~/.skill-master/snapshots/，并保留私有配置。",
+      note: "写入前自动保存回滚快照，并保留本地私有配置。",
       okText: "确认升级",
     }).then((ok) => { if (ok) runApplyUpdates([name], false); });
     return;
@@ -2682,10 +3224,105 @@ document.addEventListener("click", (e) => {
     confirmAction({
       title: `确认覆盖本地修改并升级「${name}」？`,
       desc: "系统检测到你在本地修改过该技能，继续将用上游最新版覆盖本地改动。",
-      note: "高危操作提示：当前版本会先完整快照备份至 ~/.skill-master/snapshots/，随时可一键回滚。",
+      note: "高危操作：当前版本会先完整备份至回滚快照，随时可一键回滚。",
       danger: true,
       okText: "先备份并覆盖升级",
     }).then((ok) => { if (ok) runApplyUpdates([name], true); });
+    return;
+  }
+
+  // Suite action buttons MUST be checked BEFORE suiteToggle / updSuiteToggle!
+  const suiteStash = e.target.closest("[data-suite-stash]");
+  if (suiteStash) {
+    if (suiteStash.disabled) return;
+    const names = JSON.parse(suiteStash.dataset.suiteStash);
+    const agents = state.agent !== "all" ? [state.agent] : undefined;
+    toggleSkills("stash", names, agents, suiteStash);
+    return;
+  }
+
+  const suiteUnstash = e.target.closest("[data-suite-unstash]");
+  if (suiteUnstash) {
+    if (suiteUnstash.disabled) return;
+    const names = JSON.parse(suiteUnstash.dataset.suiteUnstash);
+    const agents = state.agent !== "all" ? [state.agent] : undefined;
+    toggleSkills("unstash", names, agents, suiteUnstash);
+    return;
+  }
+
+  const updSuite = e.target.closest("[data-update-suite]");
+  if (updSuite) {
+    const names = JSON.parse(updSuite.dataset.updateSuite);
+    const repo = updSuite.dataset.suiteRepo;
+    const ver = updSuite.dataset.suiteVer;
+    const notes = updSuite.dataset.suiteNotes || "";
+    confirmAction({
+      title: `确认升级整套「${repo}」至 ${ver}（${names.length} 个技能）？`,
+      desc: "将统一拉取对应版本并同步到所有工具目录。",
+      items: names,
+      changelog: notes,
+      note: "升级前自动保存每个技能的当前旧版快照，随时可回滚。",
+      okText: `确认升级 (${names.length})`,
+    }).then((ok) => { if (ok) runApplyUpdates(names, false); });
+    return;
+  }
+
+  const switchChannel = (namesPayload, label, nextChannel, btnEl) => {
+    const prevChannel = nextChannel === "main" ? "stable" : "main";
+    const affectedNames = Array.isArray(namesPayload) ? namesPayload : [namesPayload];
+    invalidateUpdatesFor(affectedNames);
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "切换中...";
+    }
+    const body = Array.isArray(namesPayload)
+      ? { names: namesPayload, channel: nextChannel }
+      : { name: namesPayload, channel: nextChannel };
+    const reqSeq = ++state.updateCheckSeq;
+    api("/api/set-channel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+      .then((data) => {
+        state.report = data.report;
+        if (reqSeq === state.updateCheckSeq) {
+          const list = data.updateResults || (data.updateResult ? [data.updateResult] : []);
+          for (const r of list) {
+            const idx = state.updates.findIndex((x) => x.name === r.name);
+            if (idx >= 0) state.updates[idx] = r;
+            else state.updates.push(r);
+          }
+        }
+        renderAll();
+        showToast(
+          `已切换${label}为 ${nextChannel === "main" ? "main 主干" : "正式版 (Release)"}`,
+          () => switchChannel(namesPayload, label, prevChannel, null)
+        );
+      })
+      .catch((err) => {
+        if (btnEl) btnEl.disabled = false;
+        showToast(`切换失败：${err.message}`);
+      });
+  };
+
+  const chSuite = e.target.closest("[data-switch-suite-channel]");
+  if (chSuite) {
+    const names = JSON.parse(chSuite.dataset.switchSuiteChannel);
+    const repo = chSuite.dataset.suiteRepo;
+    switchChannel(names, `套件「${repo}」`, chSuite.dataset.nextChannel, chSuite);
+    return;
+  }
+
+  const chBtn = e.target.closest("[data-switch-channel]");
+  if (chBtn) {
+    const name = chBtn.dataset.switchChannel;
+    switchChannel(name, `「${name}」`, chBtn.dataset.nextChannel, chBtn);
+    return;
+  }
+
+  // Ignore clicks inside action wrappers or links so they don't accidentally open row detail or collapse suite
+  if (e.target.closest(".skill-actions, .suite-head-right, a[href]")) {
     return;
   }
 
@@ -2704,100 +3341,6 @@ document.addEventListener("click", (e) => {
     if (state.expandedUpdateSuites.has(repo)) state.expandedUpdateSuites.delete(repo);
     else state.expandedUpdateSuites.add(repo);
     renderUpdatesView();
-    return;
-  }
-
-  const suiteStash = e.target.closest("[data-suite-stash]");
-  if (suiteStash) {
-    const names = JSON.parse(suiteStash.dataset.suiteStash);
-    const label = suiteStash.dataset.suiteLabel;
-    const agents = state.agent !== "all" ? [state.agent] : undefined;
-    confirmAction({
-      title: `确认暂存整个套件「${label}」（共 ${names.length} 个技能）？`,
-      desc: "套件内所有技能都会安全收进 Stash 暂存柜（不删文件），随时可一键取出。",
-      items: names,
-      okText: "确认暂存整套",
-    }).then((ok) => { if (ok) toggleSkills("stash", names, agents); });
-    return;
-  }
-
-  const suiteUnstash = e.target.closest("[data-suite-unstash]");
-  if (suiteUnstash) {
-    const names = JSON.parse(suiteUnstash.dataset.suiteUnstash);
-    const label = suiteUnstash.dataset.suiteLabel;
-    const agents = state.agent !== "all" ? [state.agent] : undefined;
-    confirmAction({
-      title: `确认取出整个套件「${label}」（共 ${names.length} 个技能）？`,
-      desc: "套件内所有已暂存技能将原样恢复到各自的 Agent 目录。",
-      items: names,
-      okText: "确认取出整套",
-    }).then((ok) => { if (ok) toggleSkills("unstash", names, agents); });
-    return;
-  }
-
-  const updSuite = e.target.closest("[data-update-suite]");
-  if (updSuite) {
-    const names = JSON.parse(updSuite.dataset.updateSuite);
-    const repo = updSuite.dataset.suiteRepo;
-    const ver = updSuite.dataset.suiteVer;
-    const notes = updSuite.dataset.suiteNotes || "";
-    confirmAction({
-      title: `确认一键升级套件「${repo}」至 ${ver}（${names.length} 个技能）？`,
-      desc: "将统一拉取对应版本的最新文件并同步到所有物理副本。",
-      items: names,
-      changelog: notes,
-      note: "安全保障：升级前自动备份每个技能的当前旧版至 ~/.skill-master/snapshots/。",
-      okText: `确认升级整套 (${names.length})`,
-    }).then((ok) => { if (ok) runApplyUpdates(names, false); });
-    return;
-  }
-
-  const chSuite = e.target.closest("[data-switch-suite-channel]");
-  if (chSuite) {
-    const names = JSON.parse(chSuite.dataset.switchSuiteChannel);
-    const repo = chSuite.dataset.suiteRepo;
-    const nextChannel = chSuite.dataset.nextChannel;
-    showToast(`正在切换套件「${repo}」轨道...`);
-    api("/api/set-channel", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ names, channel: nextChannel }),
-    })
-      .then((data) => {
-        state.report = data.report;
-        for (const r of data.updateResults || []) {
-          const idx = state.updates.findIndex((x) => x.name === r.name);
-          if (idx >= 0) state.updates[idx] = r;
-          else state.updates.push(r);
-        }
-        renderAll();
-        showToast(`已切换套件「${repo}」轨道为 ${nextChannel === "main" ? "main 主干" : "Release 稳定版"}`);
-      })
-      .catch((err) => showToast(`切换失败：${err.message}`));
-    return;
-  }
-
-  const chBtn = e.target.closest("[data-switch-channel]");
-  if (chBtn) {
-    const name = chBtn.dataset.switchChannel;
-    const nextChannel = chBtn.dataset.nextChannel;
-    showToast(`正在切换「${name}」轨道...`);
-    api("/api/set-channel", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, channel: nextChannel }),
-    })
-      .then((data) => {
-        state.report = data.report;
-        if (data.updateResult) {
-          const idx = state.updates.findIndex((x) => x.name === name);
-          if (idx >= 0) state.updates[idx] = data.updateResult;
-          else state.updates.push(data.updateResult);
-        }
-        renderAll();
-        showToast(`已切换「${name}」轨道为 ${nextChannel === "main" ? "main 主干" : "Release 稳定版"}`);
-      })
-      .catch((err) => showToast(`切换失败：${err.message}`));
     return;
   }
 

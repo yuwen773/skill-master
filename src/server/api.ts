@@ -2,7 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentId, UpdateChannel } from "../types.js";
+import type { AgentId, UpdateChannel, UserSourceBinding } from "../types.js";
 import { previewSkillUpdate } from "../core/diff-preview.js";
 import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
 import { fixSafeLintDefect } from "../core/doctor.js";
@@ -15,7 +15,14 @@ import {
 import type { RuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
 import { listSnapshots, rollbackSkillSnapshot } from "../core/snapshots.js";
-import { bindUserSource, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
+import {
+  bindUserSource,
+  getUserBinding,
+  parseGithubInput,
+  restoreUserBinding,
+  setSkillChannel,
+  unbindUserSource,
+} from "../core/sources.js";
 import { stashSkill, unstashSkill } from "../core/stash.js";
 import { readCachedTelemetry, refreshLocalTelemetry } from "../core/telemetry.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
@@ -150,6 +157,7 @@ export async function startWebServer(
         const report = scanWorkspace(paths);
         const bound: Array<{ name: string; repo: string; subpath: string }> = [];
         const failed: Array<{ name: string; error: string }> = [];
+        const previousBindings: Array<{ name: string; binding: UserSourceBinding | null }> = [];
 
         for (const item of rawItems) {
           const rec = item as Record<string, unknown>;
@@ -193,11 +201,12 @@ export async function startWebServer(
           const found = report.skills.find((s) => s.name === name);
           const realDir = found?.instances.find((i) => i.realPath)?.realPath;
           const baseHash = realDir ? computeSkillContentHash(realDir) : undefined;
+          previousBindings.push({ name, binding: getUserBinding(paths, name) });
           const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash);
           bound.push({ name, repo: binding.repo!, subpath: binding.subpath ?? "" });
         }
 
-        sendJson(res, 200, { ok: true, bound, failed, report: scanWorkspace(paths) });
+        sendJson(res, 200, { ok: true, bound, failed, previousBindings, report: scanWorkspace(paths) });
         return;
       }
 
@@ -249,16 +258,52 @@ export async function startWebServer(
         const found = report.skills.find((s) => s.name === name);
         const realDir = found?.instances.find((i) => i.realPath)?.realPath;
         const baseHash = realDir ? computeSkillContentHash(realDir) : undefined;
+        const previousBinding = getUserBinding(paths, name);
         const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash);
-        sendJson(res, 200, { ok: true, binding, detectReason, report: scanWorkspace(paths) });
+        sendJson(res, 200, { ok: true, binding, previousBinding, detectReason, report: scanWorkspace(paths) });
         return;
       }
 
       if (pathname === "/api/unbind" && method === "POST") {
         const body = await readJsonBody(req);
         const name = String(body.name ?? "").trim();
+        const previousBinding = getUserBinding(paths, name);
         const ok = unbindUserSource(paths, name);
-        sendJson(res, 200, { ok, report: scanWorkspace(paths) });
+        sendJson(res, 200, { ok, previousBinding, report: scanWorkspace(paths) });
+        return;
+      }
+
+      if (pathname === "/api/restore-binding" && method === "POST") {
+        const body = await readJsonBody(req);
+        if (Array.isArray(body.items)) {
+          let restoredCount = 0;
+          const failed: Array<{ name: string; error: string }> = [];
+          for (const raw of body.items) {
+            const rec = raw as Record<string, unknown>;
+            const name = String(rec?.name ?? "").trim();
+            if (!name) {
+              failed.push({ name: "(unknown)", error: "缺少技能名" });
+              continue;
+            }
+            const binding = (rec.binding ?? null) as UserSourceBinding | null;
+            try {
+              restoreUserBinding(paths, name, binding);
+              restoredCount++;
+            } catch (err) {
+              failed.push({ name, error: err instanceof Error ? err.message : String(err) });
+            }
+          }
+          sendJson(res, 200, { ok: failed.length === 0, restoredCount, failed, report: scanWorkspace(paths) });
+          return;
+        }
+        const name = String(body.name ?? "").trim();
+        if (!name) {
+          sendJson(res, 400, { ok: false, error: "缺少技能名" });
+          return;
+        }
+        const binding = (body.binding ?? null) as UserSourceBinding | null;
+        restoreUserBinding(paths, name, binding);
+        sendJson(res, 200, { ok: true, report: scanWorkspace(paths) });
         return;
       }
 
@@ -355,12 +400,17 @@ export async function startWebServer(
         const subpath = typeof body.subpath === "string" ? body.subpath.trim() : undefined;
         const agents = Array.isArray(body.agents) ? (body.agents as AgentId[]) : undefined;
         const overwrite = Boolean(body.overwrite);
+        const expectedCommitSha =
+          typeof body.expectedCommitSha === "string" && body.expectedCommitSha.trim()
+            ? body.expectedCommitSha.trim()
+            : undefined;
         const result = await installSkillFromGitHub(paths, {
           repo,
           skillName,
           subpath,
           agents,
           overwrite,
+          expectedCommitSha,
         });
         if (!result.installed) {
           sendJson(res, 400, { ok: false, error: result.message, result });
@@ -372,19 +422,97 @@ export async function startWebServer(
 
       if (pathname === "/api/doctor-fix" && method === "POST") {
         const body = await readJsonBody(req);
+        const report = scanWorkspace(paths);
+
+        const resolveDefectDirs = (skillName: string, kind: "utf8-bom" | "skill-md-casing"): string[] => {
+          const sk = report.skills.find((s) => s.name === skillName);
+          if (!sk) return [];
+          const affectedAgents = new Set(
+            report.defects.filter((d) => d.skill === skillName && d.kind === kind).map((d) => d.agent)
+          );
+          const dirs = sk.instances
+            .filter(
+              (i) =>
+                i.status === "active" &&
+                Boolean(i.realPath) &&
+                (affectedAgents.size === 0 || affectedAgents.has(i.agent))
+            )
+            .map((i) => i.realPath as string);
+          return Array.from(new Set(dirs));
+        };
+
+        if (Array.isArray(body.items)) {
+          const items = body.items as Array<{ name?: unknown; kind?: unknown }>;
+          for (const item of items) {
+            const name = String(item?.name ?? "").trim();
+            const kind = item?.kind === "utf8-bom" || item?.kind === "skill-md-casing" ? item.kind : null;
+            if (!name || !kind) {
+              sendJson(res, 400, { ok: false, error: "批量修复参数格式无效（仅支持 utf8-bom 与 skill-md-casing）。" });
+              return;
+            }
+          }
+
+          let fixedCount = 0;
+          let skippedCount = 0;
+          const conflicts: string[] = [];
+          const failed: Array<{ name: string; error: string }> = [];
+          const details: string[] = [];
+
+          for (const item of items) {
+            const name = String(item.name).trim();
+            const kind = item.kind as "utf8-bom" | "skill-md-casing";
+            const dirs = resolveDefectDirs(name, kind);
+            if (dirs.length === 0) {
+              skippedCount++;
+              continue;
+            }
+            try {
+              const resFix = fixSafeLintDefect(dirs, kind);
+              if (resFix.fixedCount > 0) {
+                fixedCount += resFix.fixedCount;
+                details.push(`${name}: ${resFix.message}`);
+              } else {
+                skippedCount++;
+              }
+              if (resFix.conflicts.length > 0) {
+                conflicts.push(...resFix.conflicts);
+              }
+            } catch (err) {
+              failed.push({ name, error: err instanceof Error ? err.message : String(err) });
+            }
+          }
+
+          const parts: string[] = [];
+          if (fixedCount > 0) parts.push(`已无损修复 ${fixedCount} 处问题`);
+          if (conflicts.length > 0) parts.push(`${conflicts.length} 处因存在重名冲突已跳过`);
+          if (failed.length > 0) parts.push(`${failed.length} 项修复失败`);
+          const message = parts.length > 0 ? parts.join("，") : "没有需要修复的项目";
+
+          sendJson(res, 200, {
+            ok: true,
+            fixedCount,
+            skippedCount,
+            conflicts,
+            failed,
+            message,
+            details,
+            report: scanWorkspace(paths),
+          });
+          return;
+        }
+
         const name = String(body.name ?? "").trim();
         const kind = body.kind === "utf8-bom" || body.kind === "skill-md-casing" ? body.kind : null;
         if (!name || !kind) {
           sendJson(res, 400, { ok: false, error: "仅支持自动修复 utf8-bom 与 skill-md-casing。" });
           return;
         }
-        const report = scanWorkspace(paths);
         const sk = report.skills.find((s) => s.name === name);
         if (!sk) {
           sendJson(res, 404, { ok: false, error: `找不到技能：${name}` });
           return;
         }
-        const dirs = sk.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p));
+        const dirs = resolveDefectDirs(name, kind);
         const resFix = fixSafeLintDefect(dirs, kind);
         sendJson(res, 200, { ok: true, ...resFix, report: scanWorkspace(paths) });
         return;

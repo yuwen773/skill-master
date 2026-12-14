@@ -9,8 +9,6 @@
 </head>
 <body>
   <div class="arc-shell" id="arc-shell" data-theme="periwinkle">
-    <div class="arc-grain" id="arc-grain"></div>
-
     <!-- LEFT ARC FROSTED SIDEBAR -->
     <aside class="arc-sidebar">
       <div class="arc-top">
@@ -20,16 +18,13 @@
           </div>
           <span class="arc-brand-title">Skill Master</span>
         </div>
-        <div class="arc-win-dots" title="Local Workbench · 127.0.0.1">
-          <span></span><span></span><span></span>
-        </div>
       </div>
 
       <div class="arc-sidebar-scroll">
-        <button type="button" class="arc-cmd-btn" id="open-cmd">
+        <button type="button" class="arc-cmd-btn" id="open-cmd" title="快速搜索技能或执行操作">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
           <span>搜索技能或命令...</span>
-          <span class="arc-kbd">⌘K</span>
+          <span class="arc-kbd" id="cmd-kbd">Ctrl K</span>
         </button>
 
         <!-- 2x2 Frosted Agent Space Tiles (all light luminous spaces; dark themes remain opt-in below) -->
@@ -64,8 +59,8 @@
           </button>
         </div>
 
-        <!-- Subtle secondary Gemini CLI filter (keeps 2x2 symmetry intact) -->
-        <button type="button" class="gemini-sub-btn" id="btn-agent-gemini" data-agent="gemini">
+        <!-- Secondary Gemini CLI filter: hidden automatically when user has no Gemini CLI skills -->
+        <button type="button" class="gemini-sub-btn" id="btn-agent-gemini" data-agent="gemini" hidden>
           <span class="gemini-dot"></span>
           <span style="flex:1;text-align:left">Gemini CLI</span>
           <span class="fav-cnt" id="side-agent-gemini">0</span>
@@ -73,7 +68,7 @@
 
         <div class="arc-divider"></div>
 
-        <div class="arc-section-head"><span>空间视图</span></div>
+        <div class="arc-section-head"><span>工作台</span></div>
         <nav class="arc-nav-list" id="nav-views">
           <button type="button" class="arc-nav-item active" data-view="skills">
             <span class="arc-nav-icon">◫</span>
@@ -82,12 +77,12 @@
           </button>
           <button type="button" class="arc-nav-item" data-view="stashed">
             <span class="arc-nav-icon">◧</span>
-            <span class="arc-nav-label">暂存柜 (Stash)</span>
+            <span class="arc-nav-label">暂存柜</span>
             <span class="arc-nav-num warn" id="nav-count-stashed" hidden>0</span>
           </button>
           <button type="button" class="arc-nav-item" data-view="heatmap">
             <span class="arc-nav-icon">▦</span>
-            <span class="arc-nav-label">调用热力 (30天)</span>
+            <span class="arc-nav-label">调用统计</span>
             <span class="arc-nav-num accent" id="nav-count-heatmap" hidden>0</span>
           </button>
           <button type="button" class="arc-nav-item" data-view="updates">
@@ -103,103 +98,106 @@
           </button>
           <button type="button" class="arc-nav-item" data-view="install">
             <span class="arc-nav-icon">＋</span>
-            <span class="arc-nav-label">精准安装 (预检)</span>
+            <span class="arc-nav-label">安装技能</span>
           </button>
         </nav>
 
-        <div class="arc-divider"></div>
-
-        <div class="arc-section-head"><span>仓库套件</span></div>
-        <div class="arc-nav-list" id="sidebar-suites"></div>
+        <div id="sidebar-suites-section" hidden>
+          <div class="arc-divider" style="margin-bottom:10px"></div>
+          <div class="arc-section-head" style="margin-bottom:6px"><span>仓库套件</span></div>
+          <div class="arc-nav-list" id="sidebar-suites"></div>
+        </div>
       </div>
 
-      <!-- 5 Luminous Arc Space Theme Swatches + Film Grain Toggle -->
+      <!-- 5 Space Theme Swatches -->
       <div class="arc-bottom">
-        <div class="space-dots" id="theme-dots" title="切换 Arc 空间主题色">
-          <button type="button" class="space-dot-btn active" data-theme="periwinkle" title="Periwinkle Mist（暮蓝紫浅色）">
+        <span class="arc-bottom-label">外观</span>
+        <div class="space-dots" id="theme-dots" title="切换界面主题色">
+          <button type="button" class="space-dot-btn active" data-theme="periwinkle" title="浅紫（默认浅色）">
             <span class="space-swatch" style="background:linear-gradient(135deg,#b5c6ff,#e7c5df)"></span>
           </button>
-          <button type="button" class="space-dot-btn" data-theme="sunset" title="Sunset Peach（桃霞暖浅色）">
+          <button type="button" class="space-dot-btn" data-theme="sunset" title="暖桃（浅色）">
             <span class="space-swatch" style="background:linear-gradient(135deg,#f8b89a,#e3c7f2)"></span>
           </button>
-          <button type="button" class="space-dot-btn" data-theme="glacier" title="Seafoam Glacier（冰川青浅色）">
+          <button type="button" class="space-dot-btn" data-theme="glacier" title="冰青（浅色）">
             <span class="space-swatch" style="background:linear-gradient(135deg,#8fe0cf,#a6caf7)"></span>
           </button>
-          <button type="button" class="space-dot-btn" data-theme="midnight" title="Midnight Aurora（深空极光）">
+          <button type="button" class="space-dot-btn" data-theme="midnight" title="深空（暗色）">
             <span class="space-swatch" style="background:linear-gradient(135deg,#2b356b,#131624)"></span>
           </button>
-          <button type="button" class="space-dot-btn" data-theme="ember" title="Obsidian Ember（余烬暗色）">
+          <button type="button" class="space-dot-btn" data-theme="ember" title="余烬（暗色）">
             <span class="space-swatch" style="background:linear-gradient(135deg,#663136,#16151d)"></span>
           </button>
         </div>
-        <button type="button" class="grain-btn" id="toggle-grain" title="开关 Arc 胶片微粒质感">胶片 · 开</button>
       </div>
     </aside>
 
-    <!-- RIGHT FLOATING ARC CANVAS -->
+    <!-- RIGHT FLOATING CANVAS -->
     <main class="arc-canvas">
       <header class="canvas-bar">
         <div class="canvas-title-wrap">
           <h1 class="canvas-h1" id="page-title">全部空间</h1>
           <div class="canvas-meta">
-            <span><strong id="meta-active">-</strong> 已启用</span>
+            <button type="button" class="meta-link" id="meta-goto-active" style="color:var(--muted)"><strong id="meta-active" style="color:var(--ink)">-</strong> 已启用</button>
             <span class="meta-sep">·</span>
             <button type="button" class="meta-link" id="meta-goto-stashed"><strong id="meta-stashed" style="color:inherit">-</strong> 已暂存</button>
             <span class="meta-sep">·</span>
-            <button type="button" class="meta-link" id="meta-goto-updates" style="color:var(--muted)">已追踪 <strong id="meta-tracked" style="color:var(--ink)">-</strong></button>
+            <button type="button" class="meta-link" id="meta-goto-updates" style="color:var(--muted)">已关联 <strong id="meta-tracked" style="color:var(--ink)">-</strong></button>
             <span class="meta-sep">·</span>
             <button type="button" class="meta-link" id="meta-goto-doctor" style="color:var(--muted)">体检 <strong id="meta-health" style="color:var(--ink)">-</strong></button>
           </div>
         </div>
         <div class="canvas-actions">
-          <button type="button" id="btn-discover-batch" class="pill-btn" hidden>查找未关联 (0)</button>
-          <button type="button" id="btn-refresh-telemetry" class="pill-btn" title="纯本地扫描近 30 天 Claude / Codex / Antigravity 会话日志，零上传">
-            <span id="btn-telemetry-text">30天热力</span>
-          </button>
-          <button type="button" id="btn-refresh" class="pill-btn">刷新</button>
+          <button type="button" id="btn-discover-batch" class="pill-btn" hidden>查找仓库 (0)</button>
+          <button type="button" id="btn-heatmap-refresh-top" class="pill-btn primary" hidden>刷新 30 天日志</button>
+          <button type="button" id="btn-doctor-fix-all-top" class="pill-btn primary" hidden>一键修复全部</button>
+          <button type="button" id="btn-update-all-top" class="pill-btn primary" hidden>全部升级</button>
           <button type="button" id="btn-check-updates" class="pill-btn primary">
             <span id="btn-check-text">检查更新</span>
+          </button>
+          <button type="button" id="btn-refresh" class="icon-btn" title="重新扫描本机技能目录" aria-label="重新扫描本机技能目录">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
           </button>
         </div>
       </header>
 
       <!-- View 1: Skills Library & Stash Vault -->
       <section id="view-skills" class="view-section">
-        <div class="canvas-subbar">
+        <div class="canvas-subbar" id="skills-subbar">
           <div class="arc-tabs" id="status-filters">
             <button type="button" class="arc-tab active" data-filter="all">全部</button>
-            <button type="button" class="arc-tab" data-filter="active">运行中</button>
-            <button type="button" class="arc-tab" data-filter="stashed">暂存柜</button>
-            <button type="button" class="arc-tab" data-filter="auto">auto 自动</button>
-            <button type="button" class="arc-tab" data-filter="slash-only">/slash 手动</button>
-            <button type="button" class="arc-tab" data-filter="cold" hidden>30天零调用</button>
-            <button type="button" class="arc-tab" data-filter="untracked">未关联源</button>
+            <button type="button" class="arc-tab" data-filter="active">已启用</button>
+            <button type="button" class="arc-tab" data-filter="stashed">已暂存</button>
+            <button type="button" class="arc-tab" data-filter="auto">自动触发</button>
+            <button type="button" class="arc-tab" data-filter="slash-only">仅 /命令</button>
+            <button type="button" class="arc-tab" data-filter="cold" hidden>30天未用</button>
+            <button type="button" class="arc-tab" data-filter="untracked" hidden>未关联仓库</button>
           </div>
           <div class="subbar-right">
             <div class="inline-search">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="color:var(--muted)"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="search-input" type="search" placeholder="筛选当前空间..." />
+              <input id="search-input" type="search" placeholder="筛选当前列表 (按 / 聚焦)..." />
             </div>
             <select id="sort-select" class="select-input" title="排序方式">
-              <option value="active-first">运行中优先</option>
+              <option value="active-first">已启用优先</option>
               <option value="stashed-first">已暂存优先</option>
               <option value="hits-desc">30天调用高→低</option>
               <option value="hits-asc">30天调用低→高</option>
               <option value="name">名称 A-Z</option>
             </select>
             <div class="arc-tabs" id="group-mode-toggle">
-              <button type="button" class="arc-tab active" data-group-mode="suite">套件</button>
+              <button type="button" class="arc-tab active" data-group-mode="suite">按套件</button>
               <button type="button" class="arc-tab" data-group-mode="flat">平铺</button>
             </div>
           </div>
         </div>
 
         <div class="canvas-body">
-          <div id="reload-banner" class="reload-banner" hidden>
-            <div>
-              <strong>磁盘状态已更新：</strong>Agent 后台目录监听通常有数秒延迟（一般下一轮对话自动同步；如未刷新再新建对话或 <code>/reload</code>）。
+          <div id="stashed-intro" class="whisper-strip" hidden>
+            <div class="whisper-left">
+              <span class="whisper-badge">暂存柜</span>
+              <span>已暂存的技能不会参与模型触发，所有文件完好保留在本机，点击开关即可原样恢复。</span>
             </div>
-            <button type="button" id="reload-banner-close" class="icon-btn" title="关闭">✕</button>
           </div>
 
           <div id="whisper-strip" class="whisper-strip" hidden>
@@ -213,9 +211,9 @@
               <span>全选当前列表</span>
             </label>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <button type="button" id="btn-stash-all-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部零调用</button>
-              <button type="button" id="btn-restore-all-stashed" class="btn btn-ok btn-sm" hidden>一键取出全部已暂存</button>
-              <span class="list-meta" id="list-meta">点击任意技能行可打开 Arc Peek 详情</span>
+              <button type="button" id="btn-stash-all-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部未用</button>
+              <button type="button" id="btn-restore-all-stashed" class="btn btn-ok btn-sm" hidden>一键恢复全部已暂存</button>
+              <span class="list-meta" id="list-meta">点击任意技能行查看详情</span>
             </div>
           </div>
 
@@ -223,21 +221,26 @@
         </div>
       </section>
 
-      <!-- View 2: 30-Day Local Usage Heatmap Dashboard (Local Zest) -->
+      <!-- View 2: 30-Day Local Usage Heatmap Dashboard -->
       <section id="view-heatmap" class="view-section" hidden>
         <div class="canvas-body">
           <div class="banner-card">
             <div>
-              <h3>纯本地 30 天调用热力图（Local Zest · 零数据上传）</h3>
-              <p id="heatmap-banner-desc">流式解析本机 Claude Code、Codex 与 Antigravity 会话日志（自动排除系统技能目录噪音，增量缓存毫秒刷新），帮你一眼识别高频核心资产与长期吃灰技能。</p>
+              <h3>近 30 天本地调用统计（零数据上传）</h3>
+              <p id="heatmap-banner-desc">仅解析本机 Claude Code、Codex 与 Antigravity 会话日志（自动过滤系统噪音、增量缓存秒开），帮你一眼分辨常用核心技能与长期吃灰技能。</p>
             </div>
-            <div class="banner-actions">
-              <button type="button" id="btn-heatmap-refresh" class="btn btn-primary">扫描 / 刷新 30 天日志</button>
+          </div>
+
+          <div id="heatmap-loading" class="discover-loading" hidden>
+            <div class="discover-spinner"></div>
+            <div>
+              <strong>正在扫描本机近 30 天会话日志...</strong>
+              <p class="modal-sub" style="margin:4px 0 0">完全在本地计算，首次约需数秒，之后使用增量缓存瞬间打开。</p>
             </div>
           </div>
 
           <div id="heatmap-empty" class="empty-state" hidden>
-            尚未生成 30 天本地调用热力图，点击右上角「<strong>扫描 / 刷新 30 天日志</strong>」即可纯本地分析（首次约数秒，后续增量缓存 &lt; 0.5 秒）。
+            近 30 天暂未在本机会话日志中发现技能调用记录。
           </div>
 
           <div id="heatmap-dashboard" style="display:flex;flex-direction:column;gap:14px" hidden>
@@ -248,17 +251,17 @@
                 <div class="hm-metric-sub" id="hm-updated-at">-</div>
               </div>
               <div class="hm-metric">
-                <div class="hm-metric-label">活跃利用率</div>
+                <div class="hm-metric-label">技能利用率</div>
                 <div class="hm-metric-num" id="hm-util-rate">-</div>
                 <div class="hm-metric-sub" id="hm-util-sub">-</div>
               </div>
               <div class="hm-metric">
-                <div class="hm-metric-label">30 天零调用（已启用）</div>
+                <div class="hm-metric-label">30 天未用（已启用）</div>
                 <div class="hm-metric-num" id="hm-cold-count" style="color:var(--warn)">0</div>
-                <div class="hm-metric-sub">可一键收进 Stash 减噪</div>
+                <div class="hm-metric-sub">可一键暂存减少干扰</div>
               </div>
               <div class="hm-metric">
-                <div class="hm-metric-label">跨 Agent 调用占比</div>
+                <div class="hm-metric-label">各工具调用占比</div>
                 <div class="agent-share-bar" id="hm-agent-bar"></div>
                 <div class="hm-metric-sub" id="hm-agent-legend" style="margin-top:8px">-</div>
               </div>
@@ -266,7 +269,7 @@
 
             <div class="hm-card">
               <div class="hm-card-head">
-                <h3>近 30 天每日调用密度（点击任意日期查看当天触发明细）</h3>
+                <h3>近 30 天每日调用密度（点击任意日期查看明细，再点取消）</h3>
                 <div class="hm-legend">
                   <span>少</span>
                   <span class="hm-legend-sq" style="background:var(--heat-0)"></span>
@@ -283,7 +286,7 @@
 
             <div class="hm-card">
               <div class="hm-card-head">
-                <h3>高频技能 Top 15（按 Agent 分色堆叠 · 点击查看详情）</h3>
+                <h3>高频技能 Top 15（按工具分色 · 点击查看详情）</h3>
                 <div class="hm-legend" style="gap:10px">
                   <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:8px;height:8px;border-radius:50%;background:#d97757;display:inline-block"></i>Claude</span>
                   <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:8px;height:8px;border-radius:50%;background:#10a37f;display:inline-block"></i>Codex</span>
@@ -296,10 +299,10 @@
             <div class="hm-card">
               <div class="hm-card-head">
                 <div>
-                  <h3>30 天零调用的已启用技能（瘦身候选）</h3>
-                  <div class="list-meta" style="margin-top:2px">减少闲置自动触发技能可显著缓解模型隐式路由塌缩，Stash 不删文件随时取回。</div>
+                  <h3>30 天未使用的已启用技能（可暂存减噪）</h3>
+                  <div class="list-meta" style="margin-top:2px">减少闲置自动触发技能可提升模型匹配准确率，暂存不删文件、随时恢复。</div>
                 </div>
-                <button type="button" id="btn-hm-stash-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部零调用</button>
+                <button type="button" id="btn-hm-stash-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部未用</button>
               </div>
               <div id="hm-cold-list" class="hm-cold-grid"></div>
             </div>
@@ -312,13 +315,16 @@
         <div class="canvas-body">
           <div class="banner-card" id="updates-banner">
             <div>
-              <h3>全渠道更新与回滚中心（Release 稳定版优先）</h3>
-              <p>有正式 Release 默认对齐最新正式版，无 Release 自动追踪 main。升级前可预览文件级 Diff 与增量风险，写入前自动快照备份并保留私有配置。</p>
+              <h3>更新与回滚中心（正式版优先）</h3>
+              <p>有正式 Release 默认对齐最新正式版，否则自动追踪 main 分支。升级前可先查看文件变更与风险提示，写入前自动备份旧版并保留本地私有配置。</p>
             </div>
-            <div class="banner-actions">
-              <button type="button" id="btn-discover-batch-2" class="btn btn-secondary" hidden>批量查找未关联</button>
-              <button type="button" id="btn-check-updates-2" class="btn btn-secondary">立即检查</button>
-              <button type="button" id="btn-update-all" class="btn btn-primary" hidden>一键安全升级全部</button>
+          </div>
+
+          <div id="updates-loading" class="discover-loading" hidden>
+            <div class="discover-spinner"></div>
+            <div>
+              <strong>正在检查所有已关联技能的远端版本...</strong>
+              <p class="modal-sub" style="margin:4px 0 0">不会修改技能工作区文件（Git 克隆目录会同步远端引用）。</p>
             </div>
           </div>
 
@@ -326,7 +332,7 @@
 
           <div id="snapshots-section" class="snapshots-section">
             <div class="section-bar">
-              <h3 class="group-heading" style="margin:0;padding:0">回滚快照历史（升级与回滚前自动备份）</h3>
+              <h3 class="group-heading" style="margin:0;padding:0">回滚快照历史（每次升级/回滚前自动保存）</h3>
               <span class="list-meta" id="snapshots-meta">共 0 条快照</span>
             </div>
             <div id="snapshots-list" class="doctor-cards"></div>
@@ -334,13 +340,13 @@
         </div>
       </section>
 
-      <!-- View 4: Health Doctor v2 -->
+      <!-- View 4: Health Doctor -->
       <section id="view-doctor" class="view-section" hidden>
         <div class="canvas-body">
           <div class="banner-card" id="health-banner">
             <div>
-              <h3>本机技能健康体检（Doctor v2）</h3>
-              <p>覆盖运行时路径/依赖故障、跨宿主兼容断裂（Codex 忽略安全开关 / Gemini 深度限制）、六大静默失败（BOM / YAML 冒号 / 大小写）与路由篇幅健康。</p>
+              <h3>本机技能健康体检</h3>
+              <p>自动排查路径失效、跨工具兼容差异（如 Codex 忽略安全开关 / Gemini 目录深度限制）、编码格式静默失败与过长说明书。</p>
             </div>
           </div>
 
@@ -349,15 +355,17 @@
             <div class="arc-tabs" id="doctor-category-filters">
               <button type="button" class="arc-tab active" data-doc-cat="all">全部</button>
               <button type="button" class="arc-tab" data-doc-cat="runtime">运行时</button>
-              <button type="button" class="arc-tab" data-doc-cat="portability">跨宿主兼容</button>
+              <button type="button" class="arc-tab" data-doc-cat="portability">跨工具兼容</button>
               <button type="button" class="arc-tab" data-doc-cat="silent-failure">静默失败</button>
-              <button type="button" class="arc-tab" data-doc-cat="routing">路由与篇幅</button>
+              <button type="button" class="arc-tab" data-doc-cat="routing">触发与篇幅</button>
             </div>
           </div>
           <div id="defects-list" class="doctor-cards"></div>
 
-          <h3 class="group-heading" style="padding:0">多个 AI 工具里重复安装的技能</h3>
-          <div id="diffs-list" class="doctor-cards"></div>
+          <div id="diffs-section">
+            <h3 class="group-heading" style="padding:0">多个 AI 工具里重复安装的技能</h3>
+            <div id="diffs-list" class="doctor-cards"></div>
+          </div>
         </div>
       </section>
 
@@ -366,22 +374,22 @@
         <div class="canvas-body">
           <div class="banner-card">
             <div>
-              <h3>克制精准安装（先预检，再单源分发）</h3>
-              <p>支持搜索 <code>skills.sh</code> / <code>SkillHub</code> 或直接粘贴 GitHub 仓库链接。安装前强制执行<strong>本地防重叠预警 + 增量风险扫描 + 说明书预览</strong>，确认后以单源物理目录 + Junction 分发并自带 Release 追踪。</p>
+              <h3>安装新技能（先预检，再共享安装）</h3>
+              <p>支持搜索 <code>skills.sh</code> / <code>SkillHub</code> 或直接粘贴 GitHub 链接。安装前强制完成<strong>本地重叠预警 + 风险扫描 + 说明书预览</strong>，确认后以单份源文件共享给所选 AI 工具并自动开启更新追踪。</p>
             </div>
           </div>
 
           <form id="install-search-form" class="controls-bar">
             <div class="search-box" style="flex:1">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--muted)"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="install-search-input" type="search" placeholder="输入关键词（如 pdf、code-review）或直接粘贴 GitHub owner/repo / URL..." />
+              <input id="install-search-input" type="search" placeholder="输入关键词（如 pdf、code-review）或粘贴 GitHub 仓库链接..." />
             </div>
-            <button type="submit" id="install-search-btn" class="btn btn-primary">检索候选</button>
+            <button type="submit" id="install-search-btn" class="btn btn-primary">搜索技能</button>
           </form>
 
           <div id="install-search-warnings" class="detect-status warn" hidden></div>
           <div id="install-search-results" class="doctor-cards">
-            <div class="empty-state">输入你想找的工作流关键词，或直接粘贴 GitHub 仓库链接。我们不鼓动盲目囤积技能，每个候选都必须经过本地重叠与风险预检才允许安装。</div>
+            <div class="empty-state">输入需要的工作流关键词，或直接粘贴 GitHub 仓库链接。每个候选在安装前都会经过本地重叠与风险预检。</div>
           </div>
         </div>
       </section>
@@ -393,8 +401,8 @@
     <span class="dock-count" id="batch-count">已选中 0 个技能</span>
     <div class="dock-btns">
       <button type="button" id="btn-batch-stash" class="btn btn-warn btn-sm">批量暂存</button>
-      <button type="button" id="btn-batch-unstash" class="btn btn-ok btn-sm">批量取出</button>
-      <button type="button" id="btn-batch-clear" class="btn btn-ghost-light btn-sm">取消</button>
+      <button type="button" id="btn-batch-unstash" class="btn btn-ok btn-sm">批量恢复</button>
+      <button type="button" id="btn-batch-clear" class="btn btn-ghost-light btn-sm">取消选择</button>
     </div>
   </div>
 
@@ -415,7 +423,7 @@
         </div>
 
         <div class="drawer-block" id="drawer-telemetry-block" hidden>
-          <div class="block-label">近 30 天本地调用热力（纯本机日志，零上传）</div>
+          <div class="block-label">近 30 天调用统计（纯本地，零上传）</div>
           <div id="drawer-telemetry" class="source-box"></div>
         </div>
 
@@ -444,7 +452,7 @@
           <div id="drawer-snapshots"></div>
         </div>
 
-        <div class="drawer-block">
+        <div class="drawer-block" id="drawer-md-block">
           <div class="block-label">技能说明书原文（SKILL.md 预览）</div>
           <pre id="drawer-md" class="md-preview">加载中...</pre>
         </div>
@@ -452,12 +460,12 @@
     </div>
   </div>
 
-  <!-- ARC COMMAND PALETTE (⌘K) -->
+  <!-- COMMAND PALETTE -->
   <div id="cmd-modal" class="cmd-backdrop">
     <div class="cmd-box">
       <div class="cmd-input-row">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="color:var(--accent)"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="cmd-input" type="text" placeholder="搜索任意技能名打开 Peek，或执行命令（热力图、查漏、主题、体检）..." />
+        <input id="cmd-input" type="text" placeholder="搜索技能打开详情，或输入命令（↑↓ 选择，Enter 执行）..." />
       </div>
       <div class="cmd-list" id="cmd-list"></div>
     </div>
@@ -467,10 +475,10 @@
   <dialog id="bind-dialog" class="modal modal-wide">
     <form id="bind-form" method="dialog">
       <div class="modal-head-row">
-        <h3>关联更新来源（GitHub）</h3>
-        <button type="button" id="bind-discover-btn" class="btn btn-secondary btn-sm">自动查找候选源</button>
+        <h3>关联 GitHub 仓库</h3>
+        <button type="button" id="bind-discover-btn" class="btn btn-secondary btn-sm">自动查找仓库</button>
       </div>
-      <p class="modal-sub">给 <strong id="bind-skill-name"></strong> 查找或填写原作者 GitHub 地址。查找过程<strong>纯只读</strong>，仅在你核对并点击「确认关联」后才会保存。</p>
+      <p class="modal-sub">为 <strong id="bind-skill-name"></strong> 查找或填写上游 GitHub 仓库。查找过程纯只读，点「确认关联」后才会保存。</p>
 
       <div id="bind-discover-box" class="discover-box" hidden>
         <div id="bind-discover-status" class="detect-status"></div>
@@ -478,10 +486,10 @@
       </div>
 
       <label class="field">
-        <span>GitHub 仓库地址（支持 owner/repo、主页网址或深层文件夹链接）</span>
+        <span>GitHub 仓库地址（支持 owner/repo、主页链接或子目录链接，粘贴后自动识别目录）</span>
         <div class="input-with-btn">
           <input id="bind-repo" type="text" required placeholder="https://github.com/作者/仓库名" />
-          <button type="button" id="bind-detect-btn" class="btn btn-secondary btn-sm">识别子目录</button>
+          <button type="button" id="bind-detect-btn" class="btn btn-secondary btn-sm">重新识别</button>
         </div>
       </label>
 
@@ -489,16 +497,21 @@
       <div id="bind-candidates" class="detect-candidates" hidden></div>
 
       <details id="bind-advanced" class="advanced-fold">
-        <summary>高级：手动指定子文件夹（一般无需填写）</summary>
+        <summary>高级：手动指定子目录（系统通常会自动识别）</summary>
         <label class="field" style="margin-top:10px;margin-bottom:0">
-          <span>仓库内子文件夹路径（根目录留空）</span>
+          <span>仓库内子目录路径（根目录留空）</span>
           <input id="bind-subpath" type="text" placeholder="自动识别，留空则扫描仓库" />
         </label>
       </details>
 
-      <div class="modal-actions">
-        <button type="button" id="bind-cancel" class="btn btn-secondary">取消</button>
-        <button type="submit" id="bind-submit-btn" class="btn btn-primary">确认关联</button>
+      <div class="modal-actions" style="justify-content:space-between">
+        <div>
+          <button type="button" id="bind-unbind-btn" class="btn btn-secondary" style="color:var(--danger)" hidden>解除手动关联</button>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button type="button" id="bind-cancel" class="btn btn-secondary">取消</button>
+          <button type="submit" id="bind-submit-btn" class="btn btn-primary">确认关联</button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -507,19 +520,19 @@
   <dialog id="discover-dialog" class="modal modal-xl">
     <div class="discover-modal-wrap">
       <div class="modal-head-row">
-        <h3>批量查找 GitHub 更新源</h3>
+        <h3>批量查找 GitHub 仓库</h3>
         <button type="button" id="discover-close-x" class="icon-btn" title="关闭">✕</button>
       </div>
       <p class="modal-sub">
-        自动聚合查询本地线索、<code>skills.sh</code>、<code>SkillHub</code> 与 GitHub 仓库，并核对远端 <code>SKILL.md</code> 内容相似度。
-        <strong>权限红线：查找阶段纯只读，仅你勾选并点击「确认关联已选」才会写入绑定配置。</strong>
+        自动查询本地线索、<code>skills.sh</code>、<code>SkillHub</code> 与 GitHub 并核对 <code>SKILL.md</code> 相似度。
+        <strong>查找阶段纯只读，仅你勾选并点「确认关联已选」才会保存。</strong>
       </p>
 
       <div id="discover-loading" class="discover-loading" hidden>
         <div class="discover-spinner"></div>
         <div>
-          <strong id="discover-loading-title">正在多源检索并核对 SKILL.md...</strong>
-          <p class="modal-sub" style="margin:4px 0 0">通常需要 3–10 秒，绝不修改任何本地文件。</p>
+          <strong id="discover-loading-title">正在多源查找并核对 SKILL.md...</strong>
+          <p class="modal-sub" style="margin:4px 0 0">通常需要 3–10 秒，不会修改任何本地文件。</p>
         </div>
       </div>
 
@@ -541,7 +554,7 @@
     <div class="discover-modal-wrap">
       <div class="modal-head-row">
         <div>
-          <h3 id="diff-title">升级前文件 Diff 与增量风险预览</h3>
+          <h3 id="diff-title">查看文件变更与风险提示</h3>
           <div id="diff-sub-badges" class="drawer-badges"></div>
         </div>
         <button type="button" id="diff-close-x" class="icon-btn" title="关闭">✕</button>
@@ -550,8 +563,8 @@
       <div id="diff-loading" class="discover-loading" hidden>
         <div class="discover-spinner"></div>
         <div>
-          <strong id="diff-loading-title">正在拉取远端文件并计算文件级 Diff 与增量风险...</strong>
-          <p class="modal-sub" style="margin:4px 0 0">只读预览，未写入任何本地文件。</p>
+          <strong id="diff-loading-title">正在对比远端文件并扫描新增变更风险...</strong>
+          <p class="modal-sub" style="margin:4px 0 0">只读预览，未修改任何本地文件。</p>
         </div>
       </div>
 
@@ -563,21 +576,21 @@
       </div>
 
       <div class="modal-actions discover-footer">
-        <span id="diff-footer-hint" class="list-meta">升级前自动快照至 ~/.skill-master/snapshots/ 并保留私有配置</span>
+        <span id="diff-footer-hint" class="list-meta">升级前自动保存回滚快照，并保留本地私有配置</span>
         <div style="display:flex;gap:8px">
           <button type="button" id="diff-cancel" class="btn btn-secondary">关闭</button>
-          <button type="button" id="diff-apply-btn" class="btn btn-primary" disabled>确认安全升级</button>
+          <button type="button" id="diff-apply-btn" class="btn btn-primary" disabled>确认升级</button>
         </div>
       </div>
     </div>
   </dialog>
 
-  <!-- Pre-Install Gate & Single-Source Junction Install Modal -->
+  <!-- Pre-Install Gate & Single-Source Install Modal -->
   <dialog id="install-preview-dialog" class="modal modal-xl">
     <div class="discover-modal-wrap">
       <div class="modal-head-row">
         <div>
-          <h3 id="inst-prev-title">安装前预检与单源分发</h3>
+          <h3 id="inst-prev-title">安装前预检</h3>
           <div id="inst-prev-badges" class="drawer-badges"></div>
         </div>
         <button type="button" id="inst-prev-close-x" class="icon-btn" title="关闭">✕</button>
@@ -586,7 +599,7 @@
       <div id="inst-prev-loading" class="discover-loading" hidden>
         <div class="discover-spinner"></div>
         <div>
-          <strong>正在拉取远端 SKILL.md 并执行本地防重叠与增量风险预检...</strong>
+          <strong>正在拉取 SKILL.md 并检查本地重叠与安全风险...</strong>
           <p class="modal-sub" style="margin:4px 0 0">只读预检，未写入任何本地文件。</p>
         </div>
       </div>
@@ -597,14 +610,19 @@
         <div id="inst-prev-lints" class="risk-panel"></div>
 
         <div class="agent-pick-box">
-          <div class="block-label" style="margin-bottom:8px">选择要分发到的 AI 工具（单源物理目录 + Junction，零重复副本）</div>
+          <div class="block-label" style="margin-bottom:8px">安装到哪些 AI 工具（已为你自动勾选常用工具，单份源文件共享不占重复空间）</div>
           <div class="agent-pick-grid" id="inst-agent-checks">
-            <label class="agent-check-chip"><input type="checkbox" value="agents" checked /> Antigravity / 通用</label>
+            <label class="agent-check-chip"><input type="checkbox" value="agents" checked /> Antigravity</label>
             <label class="agent-check-chip"><input type="checkbox" value="claude" /> Claude Code</label>
             <label class="agent-check-chip"><input type="checkbox" value="codex" /> Codex</label>
             <label class="agent-check-chip"><input type="checkbox" value="gemini" /> Gemini CLI</label>
           </div>
         </div>
+
+        <label id="inst-risk-ack-wrap" class="risk-ack-box" hidden>
+          <input type="checkbox" id="inst-risk-ack" />
+          <span id="inst-risk-ack-text">我已阅读上述高风险/覆盖提示，确认继续安装</span>
+        </label>
 
         <details class="diff-file-card" style="margin-top:10px">
           <summary><strong>查看 SKILL.md 原文预览</strong><span id="inst-prev-lines" style="color:var(--muted)"></span></summary>
@@ -613,10 +631,10 @@
       </div>
 
       <div class="modal-actions discover-footer">
-        <span class="list-meta">安装后自动写入 GitHub Release 溯源绑定，随时可一键 Stash 暂存</span>
+        <span class="list-meta">安装后自动开启更新追踪，随时可一键暂存</span>
         <div style="display:flex;gap:8px">
           <button type="button" id="inst-prev-cancel" class="btn btn-secondary">取消</button>
-          <button type="button" id="inst-prev-confirm" class="btn btn-primary" disabled>确认单源安装</button>
+          <button type="button" id="inst-prev-confirm" class="btn btn-primary" disabled>确认安装</button>
         </div>
       </div>
     </div>

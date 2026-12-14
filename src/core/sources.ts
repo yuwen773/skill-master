@@ -121,6 +121,26 @@ export function setSkillChannel(
   return binding;
 }
 
+export function getUserBinding(paths: RuntimePaths, skillName: string): UserSourceBinding | null {
+  const registry = readUserRegistry(paths);
+  const existing = registry.bindings[skillName];
+  return existing ? { ...existing } : null;
+}
+
+export function restoreUserBinding(
+  paths: RuntimePaths,
+  skillName: string,
+  binding: UserSourceBinding | null
+): void {
+  const registry = readUserRegistry(paths);
+  if (binding === null) {
+    delete registry.bindings[skillName];
+  } else {
+    registry.bindings[skillName] = { ...binding };
+  }
+  writeUserRegistry(paths, registry);
+}
+
 export function unbindUserSource(paths: RuntimePaths, skillName: string): boolean {
   const registry = readUserRegistry(paths);
   if (!(skillName in registry.bindings)) return false;

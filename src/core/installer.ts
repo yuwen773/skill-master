@@ -215,7 +215,7 @@ export function detectSkillOverlaps(
         reason:
           existingStatus === "active"
             ? `本机已启用同名技能「${sk.name}」，直接安装会覆盖现有目录。`
-            : `本机暂存柜 (Stash) 中已存在同名技能「${sk.name}」，可先直接取出使用。`,
+            : `本机暂存柜中已存在同名技能「${sk.name}」，可先直接恢复使用。`,
       });
       continue;
     }
@@ -342,6 +342,7 @@ export async function previewSkillInstall(
     trackUsed: tree.trackUsed,
     remoteVersion: tree.versionTag,
     remoteCommitSha: tree.commitSha.slice(0, 10),
+    remoteCommitFullSha: tree.commitSha,
     remoteCommitDate: tree.commitDate,
     releaseUrl: tree.releaseUrl,
     description,
@@ -368,6 +369,7 @@ export async function installSkillFromGitHub(
     subpath?: string;
     agents?: AgentId[];
     overwrite?: boolean;
+    expectedCommitSha?: string;
   }
 ): Promise<InstallApplyResult> {
   const parsed = parseGithubInput(opts.repo);
@@ -403,6 +405,17 @@ export async function installSkillFromGitHub(
 
   const token = getGitHubToken();
   const tree = await fetchRepoTree(repo, "stable", undefined, token);
+  if (opts.expectedCommitSha && tree.commitSha !== opts.expectedCommitSha) {
+    return {
+      skillName,
+      installed: false,
+      repo,
+      subpath: opts.subpath ?? "",
+      linkedAgents: [],
+      filesWritten: 0,
+      message: `上游仓库在预检后已更新（${opts.expectedCommitSha.slice(0, 10)} → ${tree.commitSha.slice(0, 10)}），已中止安装，请重新预检后再确认。`,
+    };
+  }
   const subpath = (opts.subpath ?? parsed.subpath ?? "").replace(/^\/+|\/+$/g, "");
   const prefix = subpath ? `${subpath}/` : "";
   const matchedBlobs = tree.blobs.filter((b) => (prefix ? b.path.startsWith(prefix) : true));

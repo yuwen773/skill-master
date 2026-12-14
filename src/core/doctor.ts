@@ -517,9 +517,10 @@ export function classifyCrossAgentDiff(
 export function fixSafeLintDefect(
   realPaths: string[],
   kind: "utf8-bom" | "skill-md-casing"
-): { fixedCount: number; message: string } {
+): { fixedCount: number; conflicts: string[]; message: string } {
   const uniqueDirs = Array.from(new Set(realPaths.filter((p) => Boolean(p) && fs.existsSync(p))));
   let fixedCount = 0;
+  const conflicts: string[] = [];
 
   for (const dir of uniqueDirs) {
     if (kind === "utf8-bom") {
@@ -534,6 +535,11 @@ export function fixSafeLintDefect(
       const entries = fs.readdirSync(dir);
       const wrong = entries.find((e) => /^skill\.md$/i.test(e) && e !== "SKILL.md");
       if (!wrong) continue;
+      // Never overwrite an existing distinct uppercase SKILL.md on case-sensitive filesystems
+      if (entries.includes("SKILL.md")) {
+        conflicts.push(`${dir} 同时存在 SKILL.md 与 ${wrong}，已跳过以防覆盖原文件`);
+        continue;
+      }
       const oldPath = path.join(dir, wrong);
       const tmpPath = path.join(dir, `.__sm_tmp_${Date.now()}_SKILL.md`);
       const targetPath = path.join(dir, "SKILL.md");
@@ -545,11 +551,14 @@ export function fixSafeLintDefect(
 
   return {
     fixedCount,
+    conflicts,
     message:
       fixedCount > 0
         ? kind === "utf8-bom"
           ? `已无损移除 ${fixedCount} 份 SKILL.md 的 UTF-8 BOM 头`
           : `已将 ${fixedCount} 处文件名规范为大写 SKILL.md`
-        : "未发现需要修复的文件（可能已修复）。",
+        : conflicts.length > 0
+          ? conflicts[0]
+          : "未发现需要修复的文件（可能已修复）。",
   };
 }
