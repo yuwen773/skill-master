@@ -17,7 +17,7 @@ import { scanWorkspace } from "../core/scanner.js";
 import { listSnapshots, rollbackSkillSnapshot } from "../core/snapshots.js";
 import { bindUserSource, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
 import { stashSkill, unstashSkill } from "../core/stash.js";
-import { refreshLocalTelemetry } from "../core/telemetry.js";
+import { readCachedTelemetry, refreshLocalTelemetry } from "../core/telemetry.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -309,6 +309,12 @@ export async function startWebServer(
         const skill = reqUrl.searchParams.get("skill")?.trim() || undefined;
         const snapshots = listSnapshots(paths, skill);
         sendJson(res, 200, { ok: true, snapshots });
+        return;
+      }
+
+      if (pathname === "/api/telemetry" && method === "GET") {
+        const cached = readCachedTelemetry(paths, 30);
+        sendJson(res, 200, { ok: true, summary: cached });
         return;
       }
 

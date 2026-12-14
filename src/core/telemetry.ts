@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import type { AgentId, SkillUsageStat, TelemetrySummary } from "../types.js";
+import type { AgentId, DailyUsageBucket, SkillUsageStat, TelemetrySummary } from "../types.js";
 import type { RuntimePaths } from "./paths.js";
 
 interface FileTelemetryRecord {
@@ -9,13 +9,23 @@ interface FileTelemetryRecord {
   mtimeMs: number;
   size: number;
   hits: Record<string, { count: number; lastSeen: string | null }>;
+  daily?: Record<string, Record<string, number>>; // YYYY-MM-DD -> skill -> count
 }
 
 interface TelemetryCacheFile {
-  version: 1;
+  version: 2;
   updatedAt: string;
   windowDays: number;
   files: Record<string, FileTelemetryRecord>;
+}
+
+function toLocalDateKey(isoOrMs: string | number): string {
+  const d = new Date(isoOrMs);
+  if (Number.isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 const SKILL_MD_PATH_RE = /[\\/]skills[\\/]([A-Za-z0-9_.-]+)[\\/]SKILL\.md/gi;
@@ -144,6 +154,7 @@ async function scanSingleJsonlFile(
   size: number
 ): Promise<FileTelemetryRecord> {
   const hits: Record<string, { count: number; lastSeen: string | null }> = {};
+  const daily: Record<string, Record<string, number>> = {};
   const fallbackIso = new Date(mtimeMs).toISOString();
 
   const stream = fs.createReadStream(filePath, { encoding: "utf8", highWaterMark: 128 * 1024 });
@@ -162,6 +173,9 @@ async function scanSingleJsonlFile(
             cur.lastSeen = item.timestamp;
           }
         }
+        const dayKey = toLocalDateKey(item.timestamp);
+        const dayMap = daily[dayKey] ?? (daily[dayKey] = {});
+        dayMap[item.skill] = (dayMap[item.skill] ?? 0) + 1;
       }
     }
   } catch {
@@ -171,7 +185,7 @@ async function scanSingleJsonlFile(
     stream.destroy();
   }
 
-  return { agent, mtimeMs, size, hits };
+  return { agent, mtimeMs, size, hits, daily };
 }
 
 interface DiscoveredLogFile {
@@ -235,9 +249,26 @@ function aggregateTelemetryFromCache(
   cache: TelemetryCacheFile,
   windowDays: number,
   nowMs: number
-): Record<string, SkillUsageStat> {
+): {
+  bySkill: Record<string, SkillUsageStat>;
+  totalHits: number;
+  byAgentTotal: Partial<Record<AgentId, number>>;
+  daily: DailyUsageBucket[];
+} {
   const cutoff = nowMs - windowDays * 86_400_000;
   const bySkill: Record<string, SkillUsageStat> = {};
+  const byAgentTotal: Partial<Record<AgentId, number>> = {};
+  let totalHits = 0;
+
+  // Pre-build contiguous windowDays calendar buckets (oldest -> today)
+  const dayBuckets = new Map<
+    string,
+    { total: number; byAgent: Partial<Record<AgentId, number>>; skills: Record<string, number> }
+  >();
+  for (let i = windowDays - 1; i >= 0; i--) {
+    const key = toLocalDateKey(nowMs - i * 86_400_000);
+    dayBuckets.set(key, { total: 0, byAgent: {}, skills: {} });
+  }
 
   for (const rec of Object.values(cache.files)) {
     if (rec.mtimeMs < cutoff) continue;
@@ -260,10 +291,35 @@ function aggregateTelemetryFromCache(
       if (info.lastSeen && (!stat.lastSeen || info.lastSeen > stat.lastSeen)) {
         stat.lastSeen = info.lastSeen;
       }
+      totalHits += info.count;
+      byAgentTotal[rec.agent] = (byAgentTotal[rec.agent] ?? 0) + info.count;
+    }
+
+    if (rec.daily) {
+      for (const [dayKey, skillMap] of Object.entries(rec.daily)) {
+        const bucket = dayBuckets.get(dayKey);
+        if (!bucket) continue;
+        for (const [skill, cnt] of Object.entries(skillMap)) {
+          if (cnt <= 0) continue;
+          bucket.total += cnt;
+          bucket.byAgent[rec.agent] = (bucket.byAgent[rec.agent] ?? 0) + cnt;
+          bucket.skills[skill] = (bucket.skills[skill] ?? 0) + cnt;
+        }
+      }
     }
   }
 
-  return bySkill;
+  const daily: DailyUsageBucket[] = Array.from(dayBuckets.entries()).map(([date, b]) => ({
+    date,
+    total: b.total,
+    byAgent: b.byAgent,
+    topSkills: Object.entries(b.skills)
+      .map(([skill, count]) => ({ skill, count }))
+      .sort((a, b2) => b2.count - a.count || a.skill.localeCompare(b2.skill))
+      .slice(0, 8),
+  }));
+
+  return { bySkill, totalHits, byAgentTotal, daily };
 }
 
 /**
@@ -273,13 +329,24 @@ function aggregateTelemetryFromCache(
 export function readCachedTelemetry(
   paths: RuntimePaths,
   windowDays = 30
-): { updatedAt: string; bySkill: Record<string, SkillUsageStat> } | null {
+): {
+  updatedAt: string;
+  windowDays: number;
+  totalHits: number;
+  byAgentTotal: Partial<Record<AgentId, number>>;
+  daily: DailyUsageBucket[];
+  bySkill: Record<string, SkillUsageStat>;
+} | null {
   if (!fs.existsSync(paths.telemetryCachePath)) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(paths.telemetryCachePath, "utf8")) as TelemetryCacheFile;
     if (!parsed || typeof parsed.files !== "object") return null;
-    const bySkill = aggregateTelemetryFromCache(parsed, windowDays, Date.now());
-    return { updatedAt: parsed.updatedAt, bySkill };
+    const agg = aggregateTelemetryFromCache(parsed, windowDays, Date.now());
+    return {
+      updatedAt: parsed.updatedAt,
+      windowDays: parsed.windowDays ?? windowDays,
+      ...agg,
+    };
   } catch {
     return null;
   }
@@ -301,8 +368,11 @@ export async function refreshLocalTelemetry(
   let prevFiles: Record<string, FileTelemetryRecord> = {};
   if (fs.existsSync(paths.telemetryCachePath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(paths.telemetryCachePath, "utf8")) as TelemetryCacheFile;
-      prevFiles = parsed.files ?? {};
+      const parsed = JSON.parse(fs.readFileSync(paths.telemetryCachePath, "utf8")) as Partial<TelemetryCacheFile>;
+      // Only reuse cache entries that already include v2 daily buckets
+      if (parsed.version === 2 && parsed.files) {
+        prevFiles = parsed.files;
+      }
     } catch {
       prevFiles = {};
     }
@@ -315,7 +385,13 @@ export async function refreshLocalTelemetry(
 
   for (const f of recentFiles) {
     const cached = prevFiles[f.filePath];
-    if (cached && cached.mtimeMs === f.mtimeMs && cached.size === f.size && cached.agent === f.agent) {
+    if (
+      cached &&
+      cached.mtimeMs === f.mtimeMs &&
+      cached.size === f.size &&
+      cached.agent === f.agent &&
+      cached.daily
+    ) {
       nextFiles[f.filePath] = cached;
       filesCached++;
     } else {
@@ -336,7 +412,7 @@ export async function refreshLocalTelemetry(
 
   const updatedAt = new Date(nowMs).toISOString();
   const cacheObj: TelemetryCacheFile = {
-    version: 1,
+    version: 2,
     updatedAt,
     windowDays,
     files: nextFiles,
@@ -345,13 +421,16 @@ export async function refreshLocalTelemetry(
   fs.mkdirSync(paths.stateDir, { recursive: true });
   fs.writeFileSync(paths.telemetryCachePath, JSON.stringify(cacheObj) + "\n", "utf8");
 
-  const bySkill = aggregateTelemetryFromCache(cacheObj, windowDays, nowMs);
+  const agg = aggregateTelemetryFromCache(cacheObj, windowDays, nowMs);
   return {
     updatedAt,
     windowDays,
     filesScanned: toScan.length,
     filesCached,
     durationMs: Date.now() - startedAt,
-    bySkill,
+    totalHits: agg.totalHits,
+    byAgentTotal: agg.byAgentTotal,
+    daily: agg.daily,
+    bySkill: agg.bySkill,
   };
 }

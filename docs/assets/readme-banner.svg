@@ -1,0 +1,74 @@
+<svg width="1200" height="320" viewBox="0 0 1200 320" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <title>Skill Master — Cross-Agent Skill Workbench</title>
+  <defs>
+    <linearGradient id="bannerBg" x1="0" y1="0" x2="1200" y2="320" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#14182D"/>
+      <stop offset="0.52" stop-color="#1C2040"/>
+      <stop offset="1" stop-color="#17152B"/>
+    </linearGradient>
+    <radialGradient id="glowL" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(220 90) rotate(25) scale(420 260)">
+      <stop stop-color="#5B6CFF" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#5B6CFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowR" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(1020 260) rotate(-145) scale(380 240)">
+      <stop stop-color="#FF9E8A" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#FF9E8A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="iconBg" x1="4" y1="0" x2="60" y2="64" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5B6CFF"/>
+      <stop offset="0.52" stop-color="#4953DB"/>
+      <stop offset="1" stop-color="#7B4CE8"/>
+    </linearGradient>
+    <radialGradient id="iconWarm" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(56 54) rotate(-135) scale(42)">
+      <stop stop-color="#FF9E8A" stop-opacity="0.46"/>
+      <stop offset="1" stop-color="#FF9E8A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="r1" x1="16" y1="14" x2="48" y2="38" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#C9D8FF" stop-opacity="0.9"/>
+    </linearGradient>
+    <linearGradient id="r2" x1="48" y1="50" x2="16" y2="26" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="0.5" stop-color="#FFE4D6"/>
+      <stop offset="1" stop-color="#FFB9A2" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="32" y1="0" x2="32" y2="64" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="320" rx="24" fill="url(#bannerBg)"/>
+  <rect width="1200" height="320" rx="24" fill="url(#glowL)"/>
+  <rect width="1200" height="320" rx="24" fill="url(#glowR)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="318.5" rx="23.25" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5"/>
+
+  <!-- V2 Icon Mark (scaled 1.85x = 118px) -->
+  <g transform="translate(88 101) scale(1.85)">
+    <rect width="64" height="64" rx="16" fill="url(#iconBg)"/>
+    <rect width="64" height="64" rx="16" fill="url(#iconWarm)"/>
+    <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" stroke="url(#rim)" stroke-width="1.5"/>
+    <path d="M22 25.5L42 38.5" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="11" stroke-linecap="round"/>
+    <path d="M16 25.5C16 18.6 21.6 13 28.5 13H43.5C46.5 13 49 15.5 49 18.5C49 23.2 45.2 27 40.5 27H29C24.5 27 21 29.6 20 33.2C18 31.8 16 29.2 16 25.5Z" fill="url(#r1)"/>
+    <path d="M48 38.5C48 45.4 42.4 51 35.5 51H20.5C17.5 51 15 48.5 15 45.5C15 40.8 18.8 37 23.5 37H35C39.5 37 43 34.4 44 30.8C46 32.2 48 34.8 48 38.5Z" fill="url(#r2)"/>
+  </g>
+
+  <!-- Title & Tagline -->
+  <text x="242" y="152" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="54" font-weight="750" letter-spacing="-1.6">Skill Master</text>
+  <text x="244" y="192" fill="#C4CBE6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif" font-size="20" font-weight="500">Cross-Agent Skill Workbench · Stash · Discovery · Safe Diff Update</text>
+
+  <!-- Feature Pills -->
+  <g transform="translate(244 218)" font-family="'SF Mono', 'Cascadia Code', Consolas, monospace" font-size="13" font-weight="600">
+    <rect width="144" height="30" rx="15" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <text x="72" y="20" text-anchor="middle" fill="#E9ECFA">Zero Runtime Deps</text>
+
+    <rect x="156" width="128" height="30" rx="15" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <text x="220" y="20" text-anchor="middle" fill="#E9ECFA">Git-Style Stash</text>
+
+    <rect x="296" width="142" height="30" rx="15" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <text x="367" y="20" text-anchor="middle" fill="#E9ECFA">Diff Risk Gate</text>
+
+    <rect x="450" width="150" height="30" rx="15" fill="#5B6CFF" fill-opacity="0.28" stroke="#8A99FF" stroke-opacity="0.4"/>
+    <text x="525" y="20" text-anchor="middle" fill="#DCE3FF">Claude · Codex · AGY</text>
+  </g>
+</svg>

@@ -57,11 +57,18 @@ function parseAgentsFlag(raw?: string | boolean): AgentId[] | undefined {
 }
 
 function printBanner(): void {
+  const color = Boolean(process.stdout.isTTY);
+  const indigo = color ? "\x1b[38;2;91;108;255m" : "";
+  const peach = color ? "\x1b[38;2;255;158;138m" : "";
+  const bold = color ? "\x1b[1m" : "";
+  const dim = color ? "\x1b[2m" : "";
+  const reset = color ? "\x1b[0m" : "";
+
   console.log(`
-  ┌──────────────────────────────────────────────────────────┐
-  │  Skill Master  v0.1.0  (alias: sm)                       │
-  │  Cross-Agent Skill Workbench · Stash · Safe Updater      │
-  └──────────────────────────────────────────────────────────┘`);
+  ${indigo}╭──────────────────────────────────────────────────────────╮${reset}
+  ${indigo}│${reset}  ${peach}✦${reset} ${bold}Skill Master${reset}  ${dim}v0.1.0  (alias: sm)${reset}                     ${indigo}│${reset}
+  ${indigo}│${reset}  ${dim}Cross-Agent Workbench · Stash · Diff · Doctor · Heatmap${reset} ${indigo}│${reset}
+  ${indigo}╰──────────────────────────────────────────────────────────╯${reset}`);
 }
 
 function printHelp(): void {

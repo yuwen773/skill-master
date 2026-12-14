@@ -1,12 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const srcDir = path.resolve("src/server/web");
-const dstDir = path.resolve("dist/server/web");
-fs.mkdirSync(dstDir, { recursive: true });
-for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-  if (entry.isFile()) {
-    fs.copyFileSync(path.join(srcDir, entry.name), path.join(dstDir, entry.name));
+function copyRecursive(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, entry.name);
+    const d = path.join(dst, entry.name);
+    if (entry.isDirectory()) {
+      copyRecursive(s, d);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(s, d);
+    }
   }
 }
-console.log("Copied web assets to dist/server/web");
+
+const srcDir = path.resolve("src/server/web");
+const dstDir = path.resolve("dist/server/web");
+copyRecursive(srcDir, dstDir);
+console.log("Copied web assets (recursive) to dist/server/web");

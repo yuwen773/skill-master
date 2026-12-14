@@ -1,6 +1,10 @@
-# Skill Master v0.1
+<p align="center">
+  <img src="docs/assets/readme-banner.svg" alt="Skill Master — Cross-Agent Skill Workbench" width="100%" />
+</p>
 
-跨 Agent（Claude Code / Codex / Antigravity / Gemini CLI）的 **AI 技能管家**：支持套件聚合、暂存柜（Stash）、多源智能查找关联、Release 优先全渠道安全更新与运行时体检。
+# Skill Master
+
+跨 Agent（Claude Code / Codex / Antigravity / Gemini CLI）的 **AI 技能管家**：Arc 柔和微光本地工作台、暂存柜（Stash）、多源智能查找关联、升级前文件级 Diff 与增量风险门禁、快照回滚、Doctor v2 跨宿主兼容体检、30 天本地调用热力图与精准预检安装。
 
 - **零运行时外部依赖**（纯 Node.js 22+ TypeScript，原生 `node:sqlite` + `fetch` + `http`）
 - **零常驻后台进程**：随开随用，关闭即退出

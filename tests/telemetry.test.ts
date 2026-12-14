@@ -92,6 +92,10 @@ describe("local usage telemetry (Local Zest)", () => {
     const first = await refreshLocalTelemetry(paths);
     expect(first.filesScanned).toBe(1);
     expect(first.filesCached).toBe(0);
+    expect(first.totalHits).toBe(1);
+    expect(first.byAgentTotal.claude).toBe(1);
+    expect(first.daily).toHaveLength(30);
+    expect(first.daily.some((d) => d.total === 1 && d.topSkills[0]?.skill === "web-access")).toBe(true);
     expect(first.bySkill["web-access"]?.hits30d).toBe(1);
     expect(first.bySkill["web-access"]?.sessions30d).toBe(1);
 
@@ -102,5 +106,6 @@ describe("local usage telemetry (Local Zest)", () => {
 
     const cached = readCachedTelemetry(paths);
     expect(cached?.bySkill["web-access"]?.hits30d).toBe(1);
+    expect(cached?.daily).toHaveLength(30);
   });
 });

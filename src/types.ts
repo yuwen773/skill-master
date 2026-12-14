@@ -286,12 +286,22 @@ export interface SkillUsageStat {
   lastSeen: string | null;
 }
 
+export interface DailyUsageBucket {
+  date: string; // YYYY-MM-DD (local date)
+  total: number;
+  byAgent: Partial<Record<AgentId, number>>;
+  topSkills: Array<{ skill: string; count: number }>;
+}
+
 export interface TelemetrySummary {
   updatedAt: string;
   windowDays: number;
   filesScanned: number;
   filesCached: number;
   durationMs: number;
+  totalHits: number;
+  byAgentTotal: Partial<Record<AgentId, number>>;
+  daily: DailyUsageBucket[];
   bySkill: Record<string, SkillUsageStat>;
 }
 
