@@ -1,0 +1,265 @@
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { AgentId, UpdateChannel } from "../types.js";
+import { computeSkillContentHash } from "../core/hash.js";
+import type { RuntimePaths } from "../core/paths.js";
+import { scanWorkspace } from "../core/scanner.js";
+import { bindUserSource, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
+import { disableSkill, enableSkill } from "../core/standby.js";
+import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.join(__dirname, "web");
+
+const MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+};
+
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  if (!raw) return {};
+  return JSON.parse(raw) as Record<string, unknown>;
+}
+
+function sendJson(res: http.ServerResponse, code: number, data: unknown): void {
+  const body = JSON.stringify(data);
+  res.writeHead(code, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+export async function startWebServer(
+  paths: RuntimePaths,
+  port = 4789
+): Promise<{ server: http.Server; url: string }> {
+  const server = http.createServer(async (req, res) => {
+    try {
+      const reqUrl = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+      const pathname = reqUrl.pathname;
+      const method = req.method ?? "GET";
+
+      // REST API
+      if (pathname === "/api/scan" && method === "GET") {
+        const report = scanWorkspace(paths);
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (pathname === "/api/skill-detail" && method === "GET") {
+        const name = reqUrl.searchParams.get("name")?.trim() ?? "";
+        const report = scanWorkspace(paths);
+        const skill = report.skills.find((s) => s.name === name);
+        if (!skill) {
+          sendJson(res, 404, { ok: false, error: `找不到技能: ${name}` });
+          return;
+        }
+        const primary = skill.instances.find((i) => i.realPath && i.hasSkillMd) ?? skill.instances[0];
+        let markdown = "";
+        if (primary?.realPath) {
+          const mdPath = path.join(primary.realPath, "SKILL.md");
+          if (fs.existsSync(mdPath)) {
+            markdown = fs.readFileSync(mdPath, "utf8").slice(0, 12000);
+          }
+        }
+        sendJson(res, 200, { ok: true, skill, markdown });
+        return;
+      }
+
+      if (pathname === "/api/disable" && method === "POST") {
+        const body = await readJsonBody(req);
+        const names = Array.isArray(body.names) ? (body.names as string[]) : [];
+        const agents = Array.isArray(body.agents) ? (body.agents as AgentId[]) : undefined;
+        const results = names.flatMap((n) => disableSkill(paths, n, agents, false));
+        sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
+        return;
+      }
+
+      if (pathname === "/api/enable" && method === "POST") {
+        const body = await readJsonBody(req);
+        const names = Array.isArray(body.names) ? (body.names as string[]) : [];
+        const agents = Array.isArray(body.agents) ? (body.agents as AgentId[]) : undefined;
+        const results = names.flatMap((n) => enableSkill(paths, n, agents, false));
+        sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
+        return;
+      }
+
+      if (pathname === "/api/detect-subpath" && method === "POST") {
+        const body = await readJsonBody(req);
+        const name = String(body.name ?? "").trim();
+        const rawRepo = String(body.repo ?? "").trim();
+        const parsed = parseGithubInput(rawRepo);
+        if (!parsed.repo) {
+          sendJson(res, 400, { ok: false, error: `无法识别 GitHub 仓库地址：${rawRepo}` });
+          return;
+        }
+        if (parsed.subpath) {
+          sendJson(res, 200, {
+            ok: true,
+            repo: parsed.repo,
+            matchedSubpath: parsed.subpath,
+            reason: "url-subpath",
+            candidates: [parsed.subpath],
+          });
+          return;
+        }
+        const detected = await detectSkillSubpathInRepo(parsed.repo, name);
+        sendJson(res, 200, { ok: true, ...detected });
+        return;
+      }
+
+      if (pathname === "/api/bind" && method === "POST") {
+        const body = await readJsonBody(req);
+        const name = String(body.name ?? "").trim();
+        const rawRepo = String(body.repo ?? "").trim();
+        const manualSubpath = Boolean(body.manualSubpath);
+        const branch = typeof body.branch === "string" ? body.branch : undefined;
+
+        const parsed = parseGithubInput(rawRepo);
+        if (!parsed.repo) {
+          sendJson(res, 400, { ok: false, error: `无法识别 GitHub 仓库地址：${rawRepo}` });
+          return;
+        }
+
+        let subpath = typeof body.subpath === "string" ? body.subpath.trim() : "";
+        let detectReason = "manual";
+
+        if (!manualSubpath && !subpath) {
+          if (parsed.subpath) {
+            subpath = parsed.subpath;
+            detectReason = "url-subpath";
+          } else {
+            const detected = await detectSkillSubpathInRepo(parsed.repo, name, branch);
+            if (detected.matchedSubpath !== null) {
+              subpath = detected.matchedSubpath;
+              detectReason = detected.reason;
+            } else if (detected.reason === "ambiguous") {
+              sendJson(res, 200, {
+                ok: false,
+                needsSelection: true,
+                repo: parsed.repo,
+                candidates: detected.candidates,
+                error: `仓库 ${parsed.repo} 中包含多个 Skill，请直接点选对应的目录。`,
+              });
+              return;
+            } else {
+              sendJson(res, 400, {
+                ok: false,
+                error: `未在仓库 ${parsed.repo} 中找到任何 SKILL.md，请确认仓库地址是否正确（或展开高级选项手动填写）。`,
+              });
+              return;
+            }
+          }
+        }
+
+        const report = scanWorkspace(paths);
+        const found = report.skills.find((s) => s.name === name);
+        const realDir = found?.instances.find((i) => i.realPath)?.realPath;
+        const baseHash = realDir ? computeSkillContentHash(realDir) : undefined;
+        const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash);
+        sendJson(res, 200, { ok: true, binding, detectReason, report: scanWorkspace(paths) });
+        return;
+      }
+
+      if (pathname === "/api/unbind" && method === "POST") {
+        const body = await readJsonBody(req);
+        const name = String(body.name ?? "").trim();
+        const ok = unbindUserSource(paths, name);
+        sendJson(res, 200, { ok, report: scanWorkspace(paths) });
+        return;
+      }
+
+      if (pathname === "/api/set-channel" && method === "POST") {
+        const body = await readJsonBody(req);
+        const names = Array.isArray(body.names)
+          ? (body.names as string[]).map((x) => String(x).trim()).filter(Boolean)
+          : [String(body.name ?? "").trim()].filter(Boolean);
+        const channel = body.channel === "main" ? "main" : "stable";
+        for (const n of names) {
+          setSkillChannel(paths, n, channel as UpdateChannel);
+        }
+        const report = scanWorkspace(paths);
+        const updates = names.length > 0 ? await checkUpdates(report.skills, paths, names) : [];
+        sendJson(res, 200, {
+          ok: true,
+          report,
+          updateResults: updates,
+          updateResult: updates[0] ?? null,
+        });
+        return;
+      }
+
+      if (pathname === "/api/check-updates" && method === "POST") {
+        const body = await readJsonBody(req);
+        const names = Array.isArray(body.names) ? (body.names as string[]) : undefined;
+        const report = scanWorkspace(paths);
+        const results = await checkUpdates(report.skills, paths, names);
+        sendJson(res, 200, { ok: true, results });
+        return;
+      }
+
+      if (pathname === "/api/update" && method === "POST") {
+        const body = await readJsonBody(req);
+        const names = Array.isArray(body.names) ? (body.names as string[]) : [];
+        const force = Boolean(body.force);
+        const report = scanWorkspace(paths);
+        const results = [];
+        for (const name of names) {
+          const sk = report.skills.find((s) => s.name === name);
+          if (!sk) continue;
+          results.push(await applySkillUpdate(sk, paths, { force }));
+        }
+        sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
+        return;
+      }
+
+      if (pathname.startsWith("/api/")) {
+        sendJson(res, 404, {
+          ok: false,
+          error: `后端未找到接口 ${pathname}（如刚更新过代码，请先按 Ctrl+C 重启 sm ui）`,
+        });
+        return;
+      }
+
+      // Static web workbench assets
+      const fileRel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+      const safePath = path.resolve(WEB_DIR, fileRel);
+      if (!safePath.startsWith(WEB_DIR) || !fs.existsSync(safePath)) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Not Found");
+        return;
+      }
+      const ext = path.extname(safePath);
+      res.writeHead(200, {
+        "Content-Type": MIME[ext] ?? "application/octet-stream",
+        "Cache-Control": "no-store",
+      });
+      res.end(fs.readFileSync(safePath));
+    } catch (err) {
+      sendJson(res, 500, {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => resolve());
+  });
+
+  const addr = server.address();
+  const actualPort = typeof addr === "object" && addr ? addr.port : port;
+  return { server, url: `http://127.0.0.1:${actualPort}` };
+}

@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Skill Master — AI 技能管家</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-layout">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <div class="logo-box">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+            <path d="M6.5 14v6M3.5 17h6"/>
+          </svg>
+        </div>
+        <div>
+          <div class="logo-title">Skill Master</div>
+          <div class="logo-sub">AI 技能管家 · 本地安全版</div>
+        </div>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-label">核心功能</div>
+        <button class="nav-item active" data-view="skills">
+          <span class="nav-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>
+          </span>
+          <span class="nav-text">我的技能库</span>
+          <span class="nav-count" id="nav-count-skills">0</span>
+        </button>
+        <button class="nav-item" data-view="paused">
+          <span class="nav-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+          </span>
+          <span class="nav-text">已停用 (Standby)</span>
+          <span class="nav-count warn" id="nav-count-paused" hidden>0</span>
+        </button>
+        <button class="nav-item" data-view="updates">
+          <span class="nav-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          </span>
+          <span class="nav-text">检查更新</span>
+          <span class="nav-count accent" id="nav-count-updates" hidden>0</span>
+        </button>
+        <button class="nav-item" data-view="doctor">
+          <span class="nav-icon">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          </span>
+          <span class="nav-text">健康体检</span>
+          <span class="nav-count warn" id="nav-count-defects" hidden>0</span>
+        </button>
+      </div>
+
+      <div class="nav-section">
+        <div class="nav-label">按 AI 工具查看</div>
+        <button class="agent-nav active" data-agent="all">
+          <span>全部工具</span>
+          <span class="agent-pill" id="side-agent-all">0</span>
+        </button>
+        <button class="agent-nav" data-agent="agents">
+          <span>通用 / Antigravity</span>
+          <span class="agent-pill" id="side-agent-agents">0</span>
+        </button>
+        <button class="agent-nav" data-agent="claude">
+          <span>Claude Code</span>
+          <span class="agent-pill" id="side-agent-claude">0</span>
+        </button>
+        <button class="agent-nav" data-agent="codex">
+          <span>Codex</span>
+          <span class="agent-pill" id="side-agent-codex">0</span>
+        </button>
+        <button class="agent-nav" data-agent="gemini">
+          <span>Gemini CLI</span>
+          <span class="agent-pill" id="side-agent-gemini">0</span>
+        </button>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="safe-tip">
+          <strong>停用 (Standby) ≠ 卸载删除</strong>
+          <p>停用后会安全移至 <code>~/.skill-master/standby/</code>（Junction 仅摘链接不碰源仓），随时打开开关即可恢复。</p>
+        </div>
+        <button id="btn-theme" class="theme-toggle">
+          <span id="theme-label">切换深色外观</span>
+          <span>◐</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-wrap">
+      <header class="page-header">
+        <div>
+          <h1 id="page-title">我的技能库</h1>
+          <p id="page-desc" class="page-desc">把平时用不上的技能关闭开关即可暂停，让你的 AI 工具列表更清爽。</p>
+        </div>
+        <div class="header-actions">
+          <button id="btn-refresh" class="btn btn-secondary">重新扫描</button>
+          <button id="btn-check-updates" class="btn btn-primary">
+            <span id="btn-check-text">检查全部更新</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Reload Reminder Banner (shown after enable/disable) -->
+      <div id="reload-banner" class="reload-banner" hidden>
+        <div class="reload-banner-text">
+          <strong>磁盘状态已更新：</strong>各 Agent 后台目录监听与缓存通常有数秒延迟（一般在下一轮对话自动同步；如长时间未刷新，再新建对话或执行 <code>/reload</code>）。
+        </div>
+        <button id="reload-banner-close" class="icon-btn" title="知道了">✕</button>
+      </div>
+
+      <!-- Overview Strip -->
+      <section class="overview-strip">
+        <div class="stat-card">
+          <div class="stat-top">
+            <span class="stat-label">已启用</span>
+            <span class="dot green"></span>
+          </div>
+          <div class="stat-num" id="kpi-active">-</div>
+          <div class="stat-hint" id="kpi-active-sub">读取中...</div>
+        </div>
+        <div class="stat-card clickable" id="card-goto-paused" title="点击查看并重新启用已停用的技能">
+          <div class="stat-top">
+            <span class="stat-label">已停用</span>
+            <span class="dot gray"></span>
+          </div>
+          <div class="stat-num" id="kpi-paused">-</div>
+          <div class="stat-hint">不删文件，点击查看并随时重新启用</div>
+        </div>
+        <div class="stat-card clickable" id="card-goto-updates">
+          <div class="stat-top">
+            <span class="stat-label">上游更新状态</span>
+            <span class="dot blue"></span>
+          </div>
+          <div class="stat-num" id="kpi-updates">-</div>
+          <div class="stat-hint" id="kpi-updates-sub">点击右上角即可检查新版</div>
+        </div>
+        <div class="stat-card clickable" id="card-goto-doctor">
+          <div class="stat-top">
+            <span class="stat-label">健康检查</span>
+            <span class="dot amber" id="dot-health"></span>
+          </div>
+          <div class="stat-num" id="kpi-health">-</div>
+          <div class="stat-hint" id="kpi-health-sub">读取中...</div>
+        </div>
+      </section>
+
+      <!-- View 1: Skills Library -->
+      <section id="view-skills" class="view-section">
+        <div class="controls-bar">
+          <div class="search-box">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="search-input" type="search" placeholder="搜索技能名称、用途或来源仓库..." />
+          </div>
+          <div class="segmented" id="status-filters">
+            <button class="seg-btn active" data-filter="all">全部</button>
+            <button class="seg-btn" data-filter="active">已启用</button>
+            <button class="seg-btn" data-filter="standby" title="已停用并保存在 Standby 暂存区，不删文件">已停用 (Standby)</button>
+            <button class="seg-btn" data-filter="auto" title="模型可根据 description 自动调用">auto 自动</button>
+            <button class="seg-btn" data-filter="slash-only" title="声明了 disable-model-invocation: true，仅手动 /命令触发">/slash 手动</button>
+            <button class="seg-btn" data-filter="untracked" title="尚未关联上游 GitHub 仓库">Untracked 无源</button>
+          </div>
+          <select id="sort-select" class="select-input" title="排序方式">
+            <option value="active-first">已启用优先</option>
+            <option value="paused-first">已停用优先</option>
+            <option value="name">按名称 A-Z</option>
+          </select>
+          <div class="segmented" id="group-mode-toggle" title="切换按套件聚合展示或平铺列表">
+            <button class="seg-btn active" data-group-mode="suite">按套件分组</button>
+            <button class="seg-btn" data-group-mode="flat">平铺</button>
+          </div>
+        </div>
+
+        <div class="list-header">
+          <label class="select-all-wrap">
+            <input type="checkbox" id="check-all" />
+            <span>全选当前列表</span>
+          </label>
+          <div style="display:flex;align-items:center;gap:10px">
+            <button id="btn-restore-all-paused" class="btn btn-ok btn-sm" hidden>一键启用全部已停用</button>
+            <span class="list-meta" id="list-meta">共 0 个技能 · 点击技能名称可查看详情或按工具单独开关</span>
+          </div>
+        </div>
+
+        <div id="skills-list" class="skill-rows"></div>
+      </section>
+
+      <!-- View 2: Updates Center -->
+      <section id="view-updates" class="view-section" hidden>
+        <div class="banner-card" id="updates-banner">
+          <div>
+            <h3 id="updates-banner-title">全渠道更新中心（Release 稳定版优先）</h3>
+            <p id="updates-banner-desc">有正式 Release 的仓库默认对齐最新正式版（跳过 prerelease）；无 Release 的仓库自动追踪 main 分支。每项均可单独切换轨道，升级前自动快照备份并同步全部物理副本。</p>
+          </div>
+          <div class="banner-actions">
+            <button id="btn-check-updates-2" class="btn btn-secondary">立即检查</button>
+            <button id="btn-update-all" class="btn btn-primary" hidden>一键安全升级全部</button>
+          </div>
+        </div>
+        <div id="updates-list" class="update-cards"></div>
+      </section>
+
+      <!-- View 3: Health Doctor -->
+      <section id="view-doctor" class="view-section" hidden>
+        <div class="banner-card" id="health-banner">
+          <div>
+            <h3 id="health-banner-title">本机技能健康体检</h3>
+            <p id="health-banner-desc">自动检查失效脚本路径、缺失的配套软件、以及多个 AI 工具里的重复副本差异。</p>
+          </div>
+        </div>
+
+        <h3 class="group-heading">需要留意的问题</h3>
+        <div id="defects-list" class="doctor-cards"></div>
+
+        <h3 class="group-heading">多个 AI 工具里重复安装的技能</h3>
+        <div id="diffs-list" class="doctor-cards"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Floating Batch Dock -->
+  <div id="batch-dock" class="batch-dock" hidden>
+    <span class="dock-count" id="batch-count">已选中 0 个技能</span>
+    <div class="dock-btns">
+      <button id="btn-batch-disable" class="btn btn-warn">批量停用</button>
+      <button id="btn-batch-enable" class="btn btn-ok">批量启用</button>
+      <button id="btn-batch-clear" class="btn btn-ghost-light">取消选择</button>
+    </div>
+  </div>
+
+  <!-- Slide-Over Detail Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="detail-drawer" class="drawer" aria-hidden="true">
+    <div class="drawer-head">
+      <div>
+        <h2 id="drawer-name">-</h2>
+        <div id="drawer-badges" class="drawer-badges"></div>
+      </div>
+      <button id="drawer-close" class="icon-btn" title="关闭">✕</button>
+    </div>
+    <div class="drawer-body">
+      <div class="drawer-block">
+        <div class="block-label">这个技能是做什么的</div>
+        <p id="drawer-desc" class="drawer-desc">-</p>
+      </div>
+
+      <div class="drawer-block">
+        <div class="block-label">在哪些 AI 工具里开启（可分别开关）</div>
+        <div id="drawer-agents" class="agent-switch-list"></div>
+      </div>
+
+      <div class="drawer-block">
+        <div class="block-label">更新来源</div>
+        <div id="drawer-source" class="source-box"></div>
+      </div>
+
+      <div class="drawer-block" id="drawer-defects-block" hidden>
+        <div class="block-label">健康提示</div>
+        <div id="drawer-defects"></div>
+      </div>
+
+      <div class="drawer-block">
+        <div class="block-label">技能说明书原文（SKILL.md 预览）</div>
+        <pre id="drawer-md" class="md-preview">加载中...</pre>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Bind GitHub Source Modal -->
+  <dialog id="bind-dialog" class="modal">
+    <form id="bind-form" method="dialog">
+      <h3>关联更新来源（GitHub）</h3>
+      <p class="modal-sub">给 <strong id="bind-skill-name"></strong> 填上原作者的 GitHub 地址即可——系统会自动在仓库中扫描定位同名 <code>SKILL.md</code>。</p>
+      <label class="field">
+        <span>GitHub 仓库地址（支持 owner/repo、主页网址或深层文件夹链接）</span>
+        <div class="input-with-btn">
+          <input id="bind-repo" type="text" required placeholder="https://github.com/作者/仓库名" />
+          <button type="button" id="bind-detect-btn" class="btn btn-secondary btn-sm">自动识别</button>
+        </div>
+      </label>
+
+      <div id="bind-detect-status" class="detect-status" hidden></div>
+      <div id="bind-candidates" class="detect-candidates" hidden></div>
+
+      <details id="bind-advanced" class="advanced-fold">
+        <summary>高级：手动指定子文件夹（一般无需填写）</summary>
+        <label class="field" style="margin-top:10px;margin-bottom:0">
+          <span>仓库内子文件夹路径（根目录留空）</span>
+          <input id="bind-subpath" type="text" placeholder="自动识别，留空则扫描仓库" />
+        </label>
+      </details>
+
+      <div class="modal-actions">
+        <button type="button" id="bind-cancel" class="btn btn-secondary">取消</button>
+        <button type="submit" id="bind-submit-btn" class="btn btn-primary">自动识别并保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirmation Modal -->
+  <dialog id="confirm-dialog" class="modal">
+    <div class="confirm-body">
+      <h3 id="confirm-title">确认操作</h3>
+      <p id="confirm-desc" class="modal-sub"></p>
+      <div id="confirm-items" class="confirm-items" hidden></div>
+      <pre id="confirm-changelog" class="confirm-changelog" hidden></pre>
+      <div id="confirm-note" class="confirm-note" hidden></div>
+      <div class="modal-actions">
+        <button type="button" id="confirm-cancel" class="btn btn-secondary">取消</button>
+        <button type="button" id="confirm-ok" class="btn btn-primary">确认执行</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Toast with optional Undo -->
+  <div id="toast" class="toast" hidden>
+    <span id="toast-msg"></span>
+    <button id="toast-undo" class="toast-undo" hidden>撤销</button>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

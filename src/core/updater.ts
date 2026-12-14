@@ -1,0 +1,678 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import type { UnifiedSkill, UpdateChannel, UpdateCheckResult } from "../types.js";
+import { computeSkillContentHash, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
+import type { RuntimePaths } from "./paths.js";
+import { readUserRegistry, writeUserRegistry } from "./sources.js";
+
+interface GitHubTreeItem {
+  path: string;
+  mode: string;
+  type: "blob" | "tree";
+  sha: string;
+  size?: number;
+}
+
+interface GitHubRelease {
+  tag_name: string;
+  name?: string;
+  body?: string;
+  html_url?: string;
+  published_at?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+}
+
+interface RepoTreeCache {
+  trackUsed: "release" | "main";
+  ref: string;
+  versionTag?: string;
+  releaseUrl?: string;
+  releaseNotes?: string;
+  commitSha: string;
+  commitDate?: string;
+  commitMessage?: string;
+  trees: Map<string, string>; // subpath -> tree sha ("" -> root tree sha)
+  blobs: GitHubTreeItem[];
+}
+
+export function normalizeVersion(v?: string): string | undefined {
+  if (!v) return undefined;
+  return v.trim().replace(/^v/i, "").toLowerCase();
+}
+
+export interface SubpathDetectionResult {
+  repo: string;
+  matchedSubpath: string | null; // "" means repo root; null means ambiguous or not found
+  reason: "exact-folder" | "root-skill" | "single-skill" | "ambiguous" | "not-found";
+  candidates: string[];          // all subpaths containing a SKILL.md ("" represents repo root)
+}
+
+/**
+ * Pure matching logic: given all SKILL.md blob paths in a repo and target skill name,
+ * pick the best subpath automatically or return candidates if ambiguous.
+ */
+export function matchSkillSubpathFromPaths(
+  skillName: string,
+  blobPaths: string[]
+): Omit<SubpathDetectionResult, "repo"> {
+  const skillMdPaths = blobPaths.filter((p) => p === "SKILL.md" || p.endsWith("/SKILL.md"));
+  const candidates = Array.from(
+    new Set(
+      skillMdPaths.map((p) => {
+        if (p === "SKILL.md") return "";
+        return p.slice(0, -"/SKILL.md".length);
+      })
+    )
+  ).sort((a, b) => a.length - b.length || a.localeCompare(b));
+
+  if (candidates.length === 0) {
+    return { matchedSubpath: null, reason: "not-found", candidates: [] };
+  }
+
+  const targetLower = skillName.trim().toLowerCase();
+
+  // 1. Exact folder basename match (e.g. "skills/pptx", "pptx", "skills/engineering/code-review")
+  const exactMatches = candidates.filter((sub) => {
+    if (!sub) return false;
+    const base = sub.split("/").pop()?.toLowerCase();
+    return base === targetLower;
+  });
+  if (exactMatches.length === 1) {
+    return { matchedSubpath: exactMatches[0], reason: "exact-folder", candidates };
+  }
+  if (exactMatches.length > 1) {
+    // Prefer canonical skills/<name> path if present
+    const preferred = exactMatches.find((s) => s.toLowerCase() === `skills/${targetLower}`);
+    if (preferred) {
+      return { matchedSubpath: preferred, reason: "exact-folder", candidates };
+    }
+    return { matchedSubpath: null, reason: "ambiguous", candidates: exactMatches };
+  }
+
+  // 2. Single SKILL.md at repo root (e.g. eze-is/web-access)
+  if (candidates.length === 1 && candidates[0] === "") {
+    return { matchedSubpath: "", reason: "root-skill", candidates };
+  }
+
+  // 3. Single SKILL.md anywhere in repo
+  if (candidates.length === 1) {
+    return { matchedSubpath: candidates[0], reason: "single-skill", candidates };
+  }
+
+  // 4. Root SKILL.md exists alongside nested examples/tests -> prefer root if repo name matches skill
+  if (candidates.includes("")) {
+    return { matchedSubpath: "", reason: "root-skill", candidates };
+  }
+
+  return { matchedSubpath: null, reason: "ambiguous", candidates };
+}
+
+export async function detectSkillSubpathInRepo(
+  repo: string,
+  skillName: string,
+  branch?: string
+): Promise<SubpathDetectionResult> {
+  const token = getGitHubToken();
+  const tree = await fetchRepoTree(repo, "stable", branch, token);
+  const blobPaths = tree.blobs.map((b) => b.path);
+  const matched = matchSkillSubpathFromPaths(skillName, blobPaths);
+  return { repo, ...matched };
+}
+
+function getGitHubToken(): string | undefined {
+  if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
+  if (process.env.GH_TOKEN) return process.env.GH_TOKEN;
+  try {
+    const token = execFileSync("gh", ["auth", "token"], {
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 3000,
+      encoding: "utf8",
+    }).trim();
+    return token || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function ghHeaders(token?: string): Record<string, string> {
+  const h: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "skill-master/0.1.0",
+  };
+  if (token) h.Authorization = `Bearer ${token}`;
+  return h;
+}
+
+function trimReleaseNotes(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/\r\n/g, "\n").trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > 600 ? cleaned.slice(0, 600) + "\n..." : cleaned;
+}
+
+async function fetchLatestStableRelease(
+  repo: string,
+  headers: Record<string, string>
+): Promise<GitHubRelease | null> {
+  const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=10`, { headers });
+  if (!res.ok) return null;
+  const releases = (await res.json()) as GitHubRelease[];
+  const stable = releases.find((r) => !r.draft && !r.prerelease && Boolean(r.tag_name));
+  return stable ?? null;
+}
+
+async function fetchRepoTree(
+  repo: string,
+  channel: UpdateChannel,
+  branch?: string,
+  token?: string
+): Promise<RepoTreeCache> {
+  const headers = ghHeaders(token);
+
+  let trackUsed: "release" | "main" = "main";
+  let ref = branch || "HEAD";
+  let versionTag: string | undefined;
+  let releaseUrl: string | undefined;
+  let releaseNotes: string | undefined;
+  let releaseDate: string | undefined;
+
+  if (channel === "stable" && !branch) {
+    const rel = await fetchLatestStableRelease(repo, headers);
+    if (rel) {
+      trackUsed = "release";
+      ref = rel.tag_name;
+      versionTag = rel.tag_name;
+      releaseUrl = rel.html_url;
+      releaseNotes = trimReleaseNotes(rel.body || rel.name);
+      releaseDate = rel.published_at;
+    }
+  }
+
+  const commitRes = await fetch(
+    `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(ref)}`,
+    { headers }
+  );
+  if (!commitRes.ok) {
+    throw new Error(`GitHub API ${commitRes.status} for ${repo}@${ref} (${commitRes.statusText})`);
+  }
+  const commitJson = (await commitRes.json()) as {
+    sha: string;
+    commit: { tree: { sha: string }; message?: string; committer?: { date?: string } };
+  };
+
+  const rootTreeSha = commitJson.commit.tree.sha;
+  const treeRes = await fetch(
+    `https://api.github.com/repos/${repo}/git/trees/${rootTreeSha}?recursive=1`,
+    { headers }
+  );
+  if (!treeRes.ok) {
+    throw new Error(`GitHub Tree API ${treeRes.status} for ${repo}@${ref}`);
+  }
+  const treeJson = (await treeRes.json()) as { tree: GitHubTreeItem[] };
+
+  const trees = new Map<string, string>();
+  trees.set("", rootTreeSha);
+  const blobs: GitHubTreeItem[] = [];
+  for (const item of treeJson.tree) {
+    if (item.type === "tree") {
+      trees.set(item.path, item.sha);
+    } else if (item.type === "blob") {
+      blobs.push(item);
+    }
+  }
+
+  return {
+    trackUsed,
+    ref,
+    versionTag,
+    releaseUrl,
+    releaseNotes,
+    commitSha: commitJson.sha,
+    commitDate: releaseDate ?? commitJson.commit.committer?.date,
+    commitMessage: commitJson.commit.message?.split(/\r?\n/)[0]?.slice(0, 90),
+    trees,
+    blobs,
+  };
+}
+
+function checkGitClone(dirPath: string): {
+  status: "up-to-date" | "update-available" | "local-modified" | "error";
+  localSha?: string;
+  remoteSha?: string;
+  error?: string;
+} {
+  try {
+    const dirty = execFileSync("git", ["-C", dirPath, "status", "--porcelain"], {
+      encoding: "utf8",
+      timeout: 5000,
+    }).trim();
+    execFileSync("git", ["-C", dirPath, "fetch", "--quiet"], {
+      stdio: "ignore",
+      timeout: 15000,
+    });
+    const localSha = execFileSync("git", ["-C", dirPath, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+      timeout: 3000,
+    }).trim();
+    const remoteSha = execFileSync("git", ["-C", dirPath, "rev-parse", "@{u}"], {
+      encoding: "utf8",
+      timeout: 3000,
+    }).trim();
+    if (dirty) {
+      return { status: "local-modified", localSha: localSha.slice(0, 10), remoteSha: remoteSha.slice(0, 10) };
+    }
+    return {
+      status: localSha === remoteSha ? "up-to-date" : "update-available",
+      localSha: localSha.slice(0, 10),
+      remoteSha: remoteSha.slice(0, 10),
+    };
+  } catch (err) {
+    return { status: "error", error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Checks updates across all installed skills using Release-first (stable) by default,
+ * with automatic fallback to main when a repo publishes no Releases, and per-skill channel overrides.
+ */
+export async function checkUpdates(
+  skills: UnifiedSkill[],
+  _paths: RuntimePaths,
+  filterNames?: string[]
+): Promise<UpdateCheckResult[]> {
+  const token = getGitHubToken();
+  const repoCache = new Map<string, RepoTreeCache | Error>();
+  const targetSkills =
+    filterNames && filterNames.length > 0
+      ? skills.filter((s) => filterNames.includes(s.name))
+      : skills;
+
+  const reposToFetch = new Map<string, { repo: string; channel: UpdateChannel; branch?: string }>();
+  for (const sk of targetSkills) {
+    if (sk.source.kind === "github" && sk.source.repo) {
+      const ch: UpdateChannel = sk.source.channel ?? "stable";
+      const key = `${sk.source.repo}|${ch}|${sk.source.branch ?? ""}`;
+      if (!reposToFetch.has(key)) {
+        reposToFetch.set(key, { repo: sk.source.repo, channel: ch, branch: sk.source.branch });
+      }
+    }
+  }
+
+  await Promise.all(
+    Array.from(reposToFetch.entries()).map(async ([key, cfg]) => {
+      try {
+        const tree = await fetchRepoTree(cfg.repo, cfg.channel, cfg.branch, token);
+        repoCache.set(key, tree);
+      } catch (err) {
+        repoCache.set(key, err instanceof Error ? err : new Error(String(err)));
+      }
+    })
+  );
+
+  const results: UpdateCheckResult[] = [];
+  for (const sk of targetSkills) {
+    const channel: UpdateChannel = sk.source.channel ?? "stable";
+    const distinctCopies = Array.from(
+      new Set(sk.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p)))
+    );
+
+    if (sk.owner === "local-dev-repo" || sk.owner === "app-bundled") {
+      results.push({
+        name: sk.name,
+        owner: sk.owner,
+        source: sk.source,
+        status: "local-owned",
+        channel,
+        copiesCount: distinctCopies.length,
+      });
+      continue;
+    }
+
+    if (sk.source.kind === "git") {
+      const realDir = distinctCopies[0];
+      if (!realDir) {
+        results.push({
+          name: sk.name,
+          owner: sk.owner,
+          source: sk.source,
+          status: "error",
+          channel,
+          error: "No valid path",
+        });
+        continue;
+      }
+      const gitRes = checkGitClone(realDir);
+      results.push({
+        name: sk.name,
+        owner: sk.owner,
+        source: sk.source,
+        channel,
+        trackUsed: "git",
+        copiesCount: distinctCopies.length,
+        ...gitRes,
+      });
+      continue;
+    }
+
+    if (sk.source.kind === "github" && sk.source.repo) {
+      const key = `${sk.source.repo}|${channel}|${sk.source.branch ?? ""}`;
+      const cached = repoCache.get(key);
+      if (!cached || cached instanceof Error) {
+        results.push({
+          name: sk.name,
+          owner: sk.owner,
+          source: sk.source,
+          status: "error",
+          channel,
+          error: cached instanceof Error ? cached.message : "Failed to fetch repo",
+        });
+        continue;
+      }
+
+      const subpath = (sk.source.subpath ?? "").replace(/^\/+|\/+$/g, "");
+      const remoteTreeSha = cached.trees.get(subpath) ?? cached.commitSha;
+      const localRefSha = sk.source.installedHash;
+      const localVer = sk.source.installedVersion;
+      const remoteVer = cached.versionTag;
+
+      const currentInst = sk.instances.find((i) => i.realPath);
+      const localModified =
+        Boolean(sk.source.baseContentHash) &&
+        Boolean(currentInst) &&
+        currentInst!.contentHash !== sk.source.baseContentHash;
+
+      let sameAsRemote = false;
+      if (localRefSha && (localRefSha === remoteTreeSha || localRefSha === cached.commitSha)) {
+        sameAsRemote = true;
+      } else if (
+        !localRefSha &&
+        cached.trackUsed === "release" &&
+        localVer &&
+        remoteVer &&
+        normalizeVersion(localVer) === normalizeVersion(remoteVer)
+      ) {
+        sameAsRemote = true;
+      }
+
+      let status: UpdateCheckResult["status"];
+      if (sameAsRemote) {
+        status = localModified ? "local-modified" : "up-to-date";
+      } else {
+        status = localModified ? "local-modified" : "update-available";
+      }
+
+      results.push({
+        name: sk.name,
+        owner: sk.owner,
+        source: sk.source,
+        status,
+        channel,
+        trackUsed: cached.trackUsed,
+        localVersion: localVer,
+        remoteVersion: remoteVer,
+        releaseUrl: cached.releaseUrl,
+        releaseNotes: cached.releaseNotes,
+        localSha: localRefSha?.slice(0, 10),
+        remoteSha: remoteTreeSha.slice(0, 10),
+        remoteCommitDate: cached.commitDate,
+        remoteCommitMessage: cached.commitMessage,
+        localModified,
+        copiesCount: distinctCopies.length,
+      });
+      continue;
+    }
+
+    results.push({
+      name: sk.name,
+      owner: sk.owner,
+      source: sk.source,
+      status: "untracked",
+      channel,
+      copiesCount: distinctCopies.length,
+    });
+  }
+
+  return results;
+}
+
+export interface ApplyUpdateResult {
+  skill: string;
+  updated: boolean;
+  snapshotPaths: string[];
+  copiesUpdated: number;
+  filesWritten: number;
+  preservedConfigs: string[];
+  remoteVersion?: string;
+  message: string;
+}
+
+function copyDirSync(src: string, dst: string): void {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, entry.name);
+    const d = path.join(dst, entry.name);
+    if (entry.isDirectory()) {
+      copyDirSync(s, d);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(s, d);
+    }
+  }
+}
+
+/**
+ * Safely updates ALL physical copies of a skill with:
+ * 1. Hash guard against silent overwrite of local edits (unless force=true)
+ * 2. Automatic per-copy rollback snapshot in ~/.skill-master/snapshots/<timestamp>/<skill>/
+ * 3. Preservation of each copy's local private configs (config/servers.json, .env*, site-patterns)
+ * 4. Release-first (or per-skill channel) exact file download + baseline version/SHA recording
+ */
+export async function applySkillUpdate(
+  skill: UnifiedSkill,
+  paths: RuntimePaths,
+  options?: { force?: boolean; dryRun?: boolean }
+): Promise<ApplyUpdateResult> {
+  const realPaths = Array.from(
+    new Set(skill.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p)))
+  );
+  if (realPaths.length === 0) {
+    return {
+      skill: skill.name,
+      updated: false,
+      snapshotPaths: [],
+      copiesUpdated: 0,
+      filesWritten: 0,
+      preservedConfigs: [],
+      message: "No valid directory found.",
+    };
+  }
+
+  // Hash-guard across all physical copies
+  if (!options?.force && skill.source.baseContentHash) {
+    for (const dir of realPaths) {
+      const currentHash = computeSkillContentHash(dir);
+      if (currentHash !== skill.source.baseContentHash) {
+        return {
+          skill: skill.name,
+          updated: false,
+          snapshotPaths: [],
+          copiesUpdated: 0,
+          filesWritten: 0,
+          preservedConfigs: [],
+          message: `Blocked: local edits detected in ${dir} (base=${skill.source.baseContentHash}, current=${currentHash}). Pass --force to overwrite (snapshot will still be created).`,
+        };
+      }
+    }
+  }
+
+  // Case 1: git clone
+  if (skill.source.kind === "git") {
+    if (options?.dryRun) {
+      return {
+        skill: skill.name,
+        updated: false,
+        snapshotPaths: [],
+        copiesUpdated: realPaths.length,
+        filesWritten: 0,
+        preservedConfigs: [],
+        message: `[DRY-RUN] Would run git pull --ff-only in ${realPaths.length} repo(s)`,
+      };
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const snaps: string[] = [];
+    for (let idx = 0; idx < realPaths.length; idx++) {
+      const dir = realPaths[idx];
+      const snap = path.join(paths.snapshotsDir, stamp, `${skill.name}-copy${idx + 1}`);
+      copyDirSync(dir, snap);
+      snaps.push(snap);
+      execFileSync("git", ["-C", dir, "pull", "--ff-only"], { stdio: "pipe", timeout: 20000 });
+    }
+    return {
+      skill: skill.name,
+      updated: true,
+      snapshotPaths: snaps,
+      copiesUpdated: realPaths.length,
+      filesWritten: 0,
+      preservedConfigs: [],
+      message: `Fast-forwarded ${realPaths.length} git repo copy(s)`,
+    };
+  }
+
+  // Case 2: GitHub source (Release-first or user-chosen channel)
+  if (skill.source.kind !== "github" || !skill.source.repo) {
+    return {
+      skill: skill.name,
+      updated: false,
+      snapshotPaths: [],
+      copiesUpdated: 0,
+      filesWritten: 0,
+      preservedConfigs: [],
+      message: "No GitHub source bound. Bind a GitHub repo first.",
+    };
+  }
+
+  const channel: UpdateChannel = skill.source.channel ?? "stable";
+  const token = getGitHubToken();
+  const tree = await fetchRepoTree(skill.source.repo, channel, skill.source.branch, token);
+  const subpath = (skill.source.subpath ?? "").replace(/^\/+|\/+$/g, "");
+  const prefix = subpath ? `${subpath}/` : "";
+  const matchedBlobs = tree.blobs.filter((b) => (prefix ? b.path.startsWith(prefix) : true));
+
+  if (matchedBlobs.length === 0) {
+    return {
+      skill: skill.name,
+      updated: false,
+      snapshotPaths: [],
+      copiesUpdated: 0,
+      filesWritten: 0,
+      preservedConfigs: [],
+      message: `No files found in ${skill.source.repo}/${subpath}@${tree.ref}`,
+    };
+  }
+
+  if (options?.dryRun) {
+    return {
+      skill: skill.name,
+      updated: false,
+      snapshotPaths: [],
+      copiesUpdated: realPaths.length,
+      filesWritten: matchedBlobs.length,
+      preservedConfigs: [],
+      remoteVersion: tree.versionTag,
+      message: `[DRY-RUN] Would snapshot & sync ${matchedBlobs.length} files to ${realPaths.length} copy(s) from ${skill.source.repo}@${tree.versionTag ?? tree.commitSha.slice(0, 7)}`,
+    };
+  }
+
+  // Download blobs once into memory
+  const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+  const downloaded: Array<{ relPath: string; buf: Buffer }> = [];
+  for (const blob of matchedBlobs) {
+    const relPath = prefix ? blob.path.slice(prefix.length) : blob.path;
+    if (!relPath || isPreservedLocalConfig(relPath)) continue;
+    const rawUrl = `https://raw.githubusercontent.com/${skill.source.repo}/${tree.commitSha}/${blob.path}`;
+    const res = await fetch(rawUrl, { headers });
+    if (!res.ok) {
+      throw new Error(`Failed downloading ${blob.path}: HTTP ${res.status}`);
+    }
+    downloaded.push({ relPath, buf: Buffer.from(await res.arrayBuffer()) });
+  }
+
+  // Snapshot and write cleanly across ALL physical copies
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const snapshotPaths: string[] = [];
+  const allPreserved = new Set<string>();
+
+  for (let idx = 0; idx < realPaths.length; idx++) {
+    const targetDir = realPaths[idx];
+    const snapName = realPaths.length > 1 ? `${skill.name}-copy${idx + 1}` : skill.name;
+    const snap = path.join(paths.snapshotsDir, stamp, snapName);
+    copyDirSync(targetDir, snap);
+    snapshotPaths.push(snap);
+
+    const existingFiles = walkSkillFiles(targetDir, { includeNoise: false });
+    const preserved = new Map<string, Buffer>();
+    for (const [rel, full] of existingFiles) {
+      if (isPreservedLocalConfig(rel)) {
+        preserved.set(rel, fs.readFileSync(full));
+        allPreserved.add(rel);
+      }
+    }
+
+    for (const item of downloaded) {
+      const destFile = path.join(targetDir, item.relPath);
+      fs.mkdirSync(path.dirname(destFile), { recursive: true });
+      fs.writeFileSync(destFile, item.buf);
+    }
+
+    for (const [rel, buf] of preserved) {
+      const destFile = path.join(targetDir, rel);
+      fs.mkdirSync(path.dirname(destFile), { recursive: true });
+      fs.writeFileSync(destFile, buf);
+    }
+  }
+
+  // Persist new baseline hash, tree sha, and version in user registry
+  const newContentHash = computeSkillContentHash(realPaths[0]);
+  const remoteTreeSha = tree.trees.get(subpath) ?? tree.commitSha;
+  const reg = readUserRegistry(paths);
+  reg.bindings[skill.name] = {
+    repo: skill.source.repo,
+    subpath,
+    branch: skill.source.branch,
+    channel,
+    baseContentHash: newContentHash,
+    lastTreeSha: remoteTreeSha,
+    lastVersion: tree.versionTag,
+    updatedAt: new Date().toISOString(),
+  };
+  writeUserRegistry(paths, reg);
+
+  // Also keep .skill-lock.json in sync if tracked there
+  if (fs.existsSync(paths.skillLockPath)) {
+    try {
+      const lock = JSON.parse(fs.readFileSync(paths.skillLockPath, "utf8")) as {
+        skills?: Record<string, { skillFolderHash?: string; updatedAt?: string }>;
+      };
+      if (lock.skills?.[skill.name]) {
+        lock.skills[skill.name].skillFolderHash = remoteTreeSha;
+        lock.skills[skill.name].updatedAt = new Date().toISOString();
+        fs.writeFileSync(paths.skillLockPath, JSON.stringify(lock, null, 2) + "\n", "utf8");
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  const label = tree.versionTag ?? tree.commitSha.slice(0, 7);
+  return {
+    skill: skill.name,
+    updated: true,
+    snapshotPaths,
+    copiesUpdated: realPaths.length,
+    filesWritten: downloaded.length,
+    preservedConfigs: Array.from(allPreserved),
+    remoteVersion: tree.versionTag,
+    message: `Updated ${skill.name} (${downloaded.length} files, ${realPaths.length} copy/copies) to ${skill.source.repo}@${label}`,
+  };
+}

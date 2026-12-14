@@ -1,0 +1,26 @@
+{
+  "name": "skill-master",
+  "version": "0.1.0",
+  "description": "Cross-agent Skill runtime diagnostics, standby drawer, and unified safe updater for Claude Code, Codex, Antigravity, and Gemini CLI.",
+  "type": "module",
+  "bin": {
+    "skill-master": "./dist/cli/index.js",
+    "sm": "./dist/cli/index.js"
+  },
+  "scripts": {
+    "dev": "tsx src/cli/index.ts",
+    "build": "tsc && node scripts/copy-web-assets.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "start": "node --no-warnings dist/cli/index.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.5"
+  }
+}

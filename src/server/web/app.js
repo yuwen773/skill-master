@@ -1,0 +1,1365 @@
+const AGENT_LABELS = {
+  agents: "通用 / Antigravity",
+  claude: "Claude Code",
+  codex: "Codex",
+  gemini: "Gemini CLI",
+};
+
+const OWNER_LABELS = {
+  "npx-skills": "npx skills（命令行）",
+  "skills-manager": "Skills Manager",
+  "local-dev-repo": "本地 Git 仓（Junction）",
+  "app-bundled": "外部软件自带",
+  "git-clone": "Git Clone",
+  "github-bound": "GitHub 上游绑定",
+  untracked: "Untracked（未绑定源）",
+};
+
+const DIFF_LABELS = {
+  identical: { tag: "identical · 内容一致", cls: "pill", tip: "多目录物理副本内容完全相同，不影响使用，后续可统一成单源 Junction。" },
+  "cache-noise-only": { tag: "cache-noise · 仅缓存差异", cls: "pill", tip: "核心 SKILL.md 与脚本 0 差异，仅多了 __pycache__/._* 等缓存文件，无需担心。" },
+  "local-config-only": { tag: "local-config · 私有配置不同", cls: "pill warn", tip: "仅本地私有配置（如 config/servers.json）存在差异，切勿盲目覆盖。" },
+  "host-adaptation": { tag: "host-adaptation · 宿主适配", cls: "pill", tip: "仅不同 Agent（Claude / Codex）的称呼或脚本路径微调，属于正常差异。" },
+  "version-drift": { tag: "version-drift · 版本分叉", cls: "pill danger", tip: "两个 Agent 目录里的技能正文内容已不同，建议核对后统一成新版。" },
+};
+
+const UPDATE_LABELS = {
+  "update-available": { label: "有新版本 (Update)", cls: "pill update-ready" },
+  "local-modified": { label: "本地已改 (Hash 保护)", cls: "pill warn" },
+  "up-to-date": { label: "已是最新 (Up-to-date)", cls: "pill tool-on" },
+  untracked: { label: "未绑定源 (Untracked)", cls: "pill" },
+  "local-owned": { label: "本地自管 (Local)", cls: "pill" },
+  error: { label: "检查失败 (Error)", cls: "pill danger" },
+};
+
+const VIEW_META = {
+  skills: {
+    title: "我的技能库",
+    desc: "像管理浏览器插件一样，把平时用不上的技能关闭开关即可停用（不删文件），让 AI 工具更清爽。",
+  },
+  paused: {
+    title: "已停用 (Standby)",
+    desc: "这些技能已安全移出 AI 扫描目录（存于 ~/.skill-master/standby/），随时点「启用」即可恢复，并在新建对话后生效。",
+  },
+  updates: {
+    title: "检查更新",
+    desc: "统一查看所有渠道安装技能的新版本；升级前自动备份旧版，并保护你的私有配置。",
+  },
+  doctor: {
+    title: "健康体检",
+    desc: "用直白的方式告诉你哪些技能缺配套软件、路径失效，或存在多份重复版本。",
+  },
+};
+
+const state = {
+  report: null,
+  updates: [],
+  view: "skills",
+  filter: "all",
+  agent: "all",
+  sort: "active-first",
+  groupMode: "suite",
+  expandedSuites: new Set(),
+  expandedUpdateSuites: new Set(),
+  search: "",
+  selected: new Set(),
+  drawerSkill: null,
+  lastUndo: null,
+};
+
+const $ = (sel) => document.querySelector(sel);
+
+function esc(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function showToast(msg, undoAction = null) {
+  const el = $("#toast");
+  const undoBtn = $("#toast-undo");
+  $("#toast-msg").textContent = msg;
+  state.lastUndo = undoAction;
+  undoBtn.hidden = !undoAction;
+  el.hidden = false;
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => { el.hidden = true; }, undoAction ? 6000 : 3200);
+}
+
+async function api(url, opts) {
+  const res = await fetch(url, opts);
+  const raw = await res.text();
+  let data = null;
+  try {
+    data = raw ? JSON.parse(raw) : {};
+  } catch {
+    throw new Error(
+      res.status === 404
+        ? `接口不存在 (${url})，如刚更新过代码请重启 sm ui`
+        : `服务返回异常 (${res.status}): ${raw.slice(0, 80)}`
+    );
+  }
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `请求失败 (${res.status})`);
+  }
+  return data;
+}
+
+async function loadScan() {
+  state.report = await api("/api/scan");
+  state.selected.clear();
+  renderAll();
+  if (state.drawerSkill) {
+    openDrawer(state.drawerSkill);
+  }
+}
+
+function getUpdateFor(name) {
+  return state.updates.find((u) => u.name === name);
+}
+
+function renderAll() {
+  if (!state.report) return;
+  renderSidebarAndKpis();
+  renderSkillsList();
+  renderUpdatesView();
+  renderDoctorView();
+}
+
+function renderSidebarAndKpis() {
+  const s = state.report.summary;
+  $("#nav-count-skills").textContent = String(s.totalUnique);
+  $("#side-agent-all").textContent = String(s.activeUnique);
+  $("#side-agent-agents").textContent = String(s.byAgentActive.agents);
+  $("#side-agent-claude").textContent = String(s.byAgentActive.claude);
+  $("#side-agent-codex").textContent = String(s.byAgentActive.codex);
+  $("#side-agent-gemini").textContent = String(s.byAgentActive.gemini);
+
+  $("#kpi-active").textContent = String(s.activeUnique);
+  $("#kpi-active-sub").textContent = `AI 自动用 ${s.autoDiscoverable} 个 · 手动 / 命令 ${s.slashOnly} 个`;
+  const pausedAnyCount = state.report.skills.filter((sk) => sk.standbyAgents.length > 0).length;
+  $("#kpi-paused").textContent = String(pausedAnyCount);
+  const pausedNav = $("#nav-count-paused");
+  pausedNav.textContent = String(pausedAnyCount);
+  pausedNav.hidden = pausedAnyCount === 0;
+  const standbyChip = document.querySelector('#status-filters .seg-btn[data-filter="standby"]');
+  if (standbyChip) {
+    standbyChip.textContent = pausedAnyCount > 0 ? `已停用 (${pausedAnyCount})` : "已停用 (Standby)";
+  }
+
+  const availCount = state.updates.filter((u) => u.status === "update-available").length;
+  const updNav = $("#nav-count-updates");
+  updNav.textContent = String(availCount);
+  updNav.hidden = availCount === 0;
+
+  if (state.updates.length > 0) {
+    $("#kpi-updates").textContent = `${availCount} 个可升`;
+    $("#kpi-updates-sub").textContent = `已追踪 ${s.trackedSources} 个 · 未关联 ${s.untrackedSources} 个`;
+  } else {
+    $("#kpi-updates").textContent = `${s.trackedSources} / ${s.totalUnique}`;
+    $("#kpi-updates-sub").textContent = `已识别来源 ${s.trackedSources} 个，点右上角查新版`;
+  }
+
+  const totalDefects = s.defectsHigh + s.defectsMedium + s.defectsLow;
+  const defNav = $("#nav-count-defects");
+  defNav.textContent = String(totalDefects);
+  defNav.hidden = totalDefects === 0;
+
+  const dot = $("#dot-health");
+  if (s.defectsHigh > 0) {
+    $("#kpi-health").textContent = `${s.defectsHigh} 项异常`;
+    $("#kpi-health-sub").textContent = `另有 ${s.defectsMedium + s.defectsLow} 项轻微提示`;
+    dot.className = "dot amber";
+  } else if (totalDefects > 0) {
+    $("#kpi-health").textContent = `${totalDefects} 项提示`;
+    $("#kpi-health-sub").textContent = "无严重故障，仅轻微环境提醒";
+    dot.className = "dot amber";
+  } else {
+    $("#kpi-health").textContent = "全部健康";
+    $("#kpi-health-sub").textContent = "路径、链接与依赖全部正常";
+    dot.className = "dot green";
+  }
+}
+
+function getFilteredSkills() {
+  const q = state.search.trim().toLowerCase();
+  const list = state.report.skills.filter((sk) => {
+    if (state.agent !== "all") {
+      if (!sk.activeAgents.includes(state.agent) && !sk.standbyAgents.includes(state.agent)) {
+        return false;
+      }
+    }
+    const isActiveInScope =
+      state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent);
+    const isPausedInScope =
+      state.agent === "all" ? sk.standbyAgents.length > 0 : sk.standbyAgents.includes(state.agent);
+
+    if (state.filter === "active" && !isActiveInScope) return false;
+    if (state.filter === "standby" && !isPausedInScope) return false;
+    if (state.filter === "auto" && (sk.visibility !== "auto" || !isActiveInScope)) return false;
+    if (state.filter === "slash-only" && sk.visibility !== "slash-only") return false;
+    if (state.filter === "untracked" && sk.owner !== "untracked") return false;
+
+    if (q) {
+      const hay = `${sk.name} ${sk.description} ${OWNER_LABELS[sk.owner] ?? ""} ${sk.source.repo ?? ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (state.sort === "active-first") {
+    list.sort((a, b) => (b.activeAgents.length > 0 ? 1 : 0) - (a.activeAgents.length > 0 ? 1 : 0) || a.name.localeCompare(b.name));
+  } else if (state.sort === "paused-first") {
+    list.sort((a, b) => (b.standbyAgents.length > 0 ? 1 : 0) - (a.standbyAgents.length > 0 ? 1 : 0) || a.name.localeCompare(b.name));
+  } else {
+    list.sort((a, b) => a.name.localeCompare(b.name));
+  }
+  return list;
+}
+
+function updateBatchDock() {
+  const dock = $("#batch-dock");
+  const n = state.selected.size;
+  dock.hidden = n === 0;
+  $("#batch-count").textContent = `已选中 ${n} 个技能`;
+}
+
+function getSuiteKey(sk) {
+  if (sk.source?.repo) return `repo:${sk.source.repo}`;
+  if (sk.owner === "local-dev-repo" && sk.source?.url) {
+    const m = sk.source.url.match(/[\\/]Dev[\\/][^\\/]+[\\/]([^\\/]+)/i);
+    if (m) return `local:${m[1]}`;
+  }
+  return null;
+}
+
+function getSuiteDisplayName(key) {
+  if (key.startsWith("repo:")) return key.slice(5);
+  if (key.startsWith("local:")) return `${key.slice(6)}（自建仓库）`;
+  return key;
+}
+
+function renderSingleSkillRow(sk) {
+  const isChecked = state.selected.has(sk.name) ? "checked" : "";
+  const isOn =
+    state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent);
+
+  const triggerBadge =
+    sk.visibility === "slash-only"
+      ? `<span class="pill trigger-manual" title="声明了 disable-model-invocation: true，不会占用自动触发列表，仅在手动输入 /${esc(sk.name)} 时生效">/slash 手动</span>`
+      : `<span class="pill trigger-auto" title="AI 会在对话中根据描述自动判断何时加载此 Skill">auto 自动</span>`;
+
+  const upd = getUpdateFor(sk.name);
+  const updBadge =
+    upd?.status === "update-available"
+      ? `<span class="pill update-ready">有新版</span>`
+      : "";
+
+  const defectBadge =
+    sk.defects.length > 0
+      ? `<span class="pill ${sk.defects[0].severity === "HIGH" ? "danger" : "warn"}">有体检提示</span>`
+      : "";
+
+  const toolPills = [
+    ...sk.activeAgents.map((a) => `<span class="pill tool-on">${esc(AGENT_LABELS[a] ?? a)}</span>`),
+    ...sk.standbyAgents.map((a) => `<span class="pill tool-off" title="已停用">${esc(AGENT_LABELS[a] ?? a)}</span>`),
+  ].join("");
+
+  const ownerText = OWNER_LABELS[sk.owner] ?? sk.owner;
+  const sourceMeta = sk.source.repo
+    ? `<span>${esc(ownerText)} · ${esc(sk.source.repo)}</span>`
+    : sk.owner === "untracked"
+      ? `<span>未关联更新源</span> <button class="btn-link" data-bind="${esc(sk.name)}" data-repo="" data-subpath="">关联 GitHub</button>`
+      : `<span>${esc(ownerText)}</span>`;
+
+  return `
+    <div class="skill-row ${isOn ? "" : "is-paused"}">
+      <input type="checkbox" class="row-check" data-name="${esc(sk.name)}" ${isChecked} />
+      <div class="skill-main" data-open-drawer="${esc(sk.name)}">
+        <div class="skill-title-line">
+          <span class="skill-title">${esc(sk.name)}</span>
+          ${triggerBadge}
+          ${updBadge}
+          ${defectBadge}
+        </div>
+        <div class="skill-summary">${esc(sk.description || "暂无简介，点击查看详细说明书")}</div>
+      </div>
+      <div class="skill-meta">
+        <div class="meta-tools">${toolPills}</div>
+        <div class="meta-source">${sourceMeta}</div>
+      </div>
+      <div class="skill-actions">
+        ${!isOn ? `<button type="button" class="btn btn-ok btn-sm" data-toggle-skill="${esc(sk.name)}" data-currently-on="false">启用</button>` : ""}
+        <label class="switch-wrap" title="${isOn ? "点击停用（不删文件，Agent 同步可能有几秒延迟）" : "点击重新启用"}">
+          <span class="switch-state ${isOn ? "on" : ""}">${isOn ? "已启用" : "已停用"}</span>
+          <button type="button" class="switch" role="switch" aria-checked="${isOn}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}"></button>
+        </label>
+      </div>
+    </div>
+  `;
+}
+
+function renderSkillsList() {
+  const rows = getFilteredSkills();
+  const container = $("#skills-list");
+  $("#list-meta").textContent = `当前显示 ${rows.length} 个技能 · 点击技能名称可看说明与单工具开关`;
+  const allPausedNames = state.report.skills.filter((s) => s.standbyAgents.length > 0).map((s) => s.name);
+  const restoreAllBtn = $("#btn-restore-all-paused");
+  restoreAllBtn.hidden = !(state.filter === "standby" && allPausedNames.length > 0);
+
+  if (rows.length === 0) {
+    container.innerHTML = `<div class="empty-state">没有找到符合条件的技能，试试清空搜索词或切换上方筛选标签。</div>`;
+    updateBatchDock();
+    return;
+  }
+
+  // Flat view OR active search query -> direct flat list so search hits are immediately visible
+  if (state.groupMode === "flat" || state.search.trim().length > 0) {
+    container.innerHTML = rows.map(renderSingleSkillRow).join("");
+    updateBatchDock();
+    return;
+  }
+
+  // Suite-grouped view: group repos/suites with >= 2 skills, keep singletons clean below
+  const buckets = new Map();
+  const singles = [];
+  for (const sk of rows) {
+    const k = getSuiteKey(sk);
+    if (!k) {
+      singles.push(sk);
+    } else {
+      const arr = buckets.get(k) ?? [];
+      arr.push(sk);
+      buckets.set(k, arr);
+    }
+  }
+
+  const suites = [];
+  for (const [key, items] of buckets.entries()) {
+    if (items.length >= 2) {
+      suites.push({ key, items });
+    } else {
+      singles.push(...items);
+    }
+  }
+  suites.sort((a, b) => b.items.length - a.items.length);
+
+  const suiteHtml = suites
+    .map(({ key, items }) => {
+      const expanded = state.expandedSuites.has(key);
+      const onCount = items.filter((sk) =>
+        state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent)
+      ).length;
+      const offCount = items.length - onCount;
+      const updCount = items.filter((sk) => getUpdateFor(sk.name)?.status === "update-available").length;
+      const namesJson = esc(JSON.stringify(items.map((x) => x.name)));
+
+      return `
+        <div class="suite-group ${expanded ? "expanded" : ""}">
+          <div class="suite-header" data-toggle-suite="${esc(key)}">
+            <div class="suite-head-left">
+              <span class="suite-chevron">▶</span>
+              <div>
+                <div class="suite-title">
+                  <span>${esc(getSuiteDisplayName(key))}</span>
+                  <span class="pill">套件 · ${items.length} 个技能</span>
+                  <span class="pill ${onCount > 0 ? "tool-on" : ""}">已启用 ${onCount}/${items.length}</span>
+                  ${updCount > 0 ? `<span class="pill update-ready">${updCount} 个有新版</span>` : ""}
+                </div>
+                <div class="suite-sub">点击展开查看每个子技能，或直接右侧一键统一启停整个套件</div>
+              </div>
+            </div>
+            <div class="suite-head-right" onclick="event.stopPropagation()">
+              ${onCount > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-suite-disable='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">停用整套</button>` : ""}
+              ${offCount > 0 ? `<button type="button" class="btn btn-ok btn-sm" data-suite-enable='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">启用整套</button>` : ""}
+            </div>
+          </div>
+          <div class="suite-body" ${expanded ? "" : "hidden"}>
+            ${items.map(renderSingleSkillRow).join("")}
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const singlesHtml =
+    singles.length > 0
+      ? `<div class="group-heading" style="margin-top:${suites.length > 0 ? "14px" : "2px"}">独立技能 (${singles.length})</div>` +
+        singles.map(renderSingleSkillRow).join("")
+      : "";
+
+  container.innerHTML = suiteHtml + singlesHtml;
+  updateBatchDock();
+}
+
+function renderSingleUpdateCard(u) {
+  const meta = UPDATE_LABELS[u.status] ?? { label: u.status, cls: "pill" };
+  const srcText = u.source.repo
+    ? `${u.source.repo}${u.source.subpath ? " / " + u.source.subpath : ""}`
+    : OWNER_LABELS[u.owner] ?? u.owner;
+
+  const trackBadge =
+    u.trackUsed === "release"
+      ? `<span class="pill trigger-auto" title="追踪最新正式 GitHub Release">Release 正式版</span>`
+      : u.trackUsed === "main"
+        ? `<span class="pill" title="${u.channel === "main" ? "已手动切到主干尝鲜轨道" : "该仓库未发布 Release，自动回退追踪 main 分支"}">main 分支</span>`
+        : "";
+
+  const verBadge = u.remoteVersion
+    ? `<span class="pill" style="font-family:var(--font-mono)">${esc(u.localVersion ? `${u.localVersion} → ${u.remoteVersion}` : u.remoteVersion)}</span>`
+    : u.remoteSha && u.status === "update-available"
+      ? `<span class="pill" style="font-family:var(--font-mono)">${esc(u.localSha ?? "local")} → ${esc(u.remoteSha)}</span>`
+      : "";
+
+  const copiesBadge =
+    u.copiesCount && u.copiesCount > 1
+      ? `<span class="pill" title="升级时会自动同步更新所有物理目录副本">同步 ${u.copiesCount} 份副本</span>`
+      : "";
+
+  let sub = "";
+  if (u.status === "update-available") {
+    const relLink = u.releaseUrl
+      ? ` · <a href="${esc(u.releaseUrl)}" target="_blank" rel="noreferrer" style="color:var(--accent)">查看 Release 详情</a>`
+      : "";
+    const dateStr = u.remoteCommitDate ? ` · ${u.remoteCommitDate.slice(0, 10)}` : "";
+    sub = `来源：${esc(srcText)}${dateStr}${relLink}`;
+  } else if (u.status === "local-modified") {
+    sub = `来源：${esc(srcText)} · 检测到你在本地改过文件，已阻止静默覆盖。`;
+  } else if (u.status === "untracked") {
+    sub = "当初可能是手动复制安装的，还没登记作者的 GitHub 仓库地址。";
+  } else if (u.status === "local-owned") {
+    sub = `${esc(OWNER_LABELS[u.owner] ?? "本地自管")}，无需从外部下载更新。`;
+  } else if (u.error) {
+    sub = `检查遇到问题：${esc(u.error)}`;
+  } else {
+    sub = `来源：${esc(srcText)} · 当前已经是最新版本。`;
+  }
+
+  const notesHtml =
+    u.status === "update-available" && (u.releaseNotes || u.remoteCommitMessage)
+      ? `<div class="release-excerpt">${esc(u.releaseNotes || u.remoteCommitMessage)}</div>`
+      : "";
+
+  let actionBtn = "";
+  if (u.status === "update-available") {
+    actionBtn = `<button class="btn btn-primary btn-sm" data-apply-update="${esc(u.name)}">安全升级</button>`;
+  } else if (u.status === "local-modified") {
+    actionBtn = `<button class="btn btn-warn btn-sm" data-force-update="${esc(u.name)}">先备份再覆盖升级</button>`;
+  } else if (u.status === "untracked") {
+    actionBtn = `<button class="btn btn-secondary btn-sm" data-bind="${esc(u.name)}" data-repo="" data-subpath="">关联 GitHub</button>`;
+  }
+
+  const channelBtn =
+    u.source.kind === "github" && u.source.repo
+      ? `<button class="btn-link" data-switch-channel="${esc(u.name)}" data-next-channel="${u.channel === "main" ? "stable" : "main"}">${u.channel === "main" ? "切回稳定版 (Release)" : "切到主干尝鲜 (main)"}</button>`
+      : "";
+
+  return `
+    <div class="item-card">
+      <div class="item-card-body">
+        <div class="item-card-title">
+          <span>${esc(u.name)}</span>
+          <span class="${meta.cls}">${esc(meta.label)}</span>
+          ${trackBadge}
+          ${verBadge}
+          ${copiesBadge}
+        </div>
+        <p class="item-card-sub">${sub}</p>
+        ${notesHtml}
+      </div>
+      <div class="card-actions-col">
+        ${actionBtn}
+        ${channelBtn}
+      </div>
+    </div>
+  `;
+}
+
+function renderUpdatesView() {
+  const listEl = $("#updates-list");
+  const avail = state.updates.filter((u) => u.status === "update-available");
+  $("#btn-update-all").hidden = avail.length === 0;
+
+  if (state.updates.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">还没有检查过远端版本，点击上方「立即检查」即可一次性检测全部技能（同仓库自动聚合为套件）。</div>`;
+    return;
+  }
+
+  // Group multi-skill repositories into unified suite update cards
+  const repoBuckets = new Map();
+  const singles = [];
+  for (const u of state.updates) {
+    if (u.source.repo) {
+      const arr = repoBuckets.get(u.source.repo) ?? [];
+      arr.push(u);
+      repoBuckets.set(u.source.repo, arr);
+    } else {
+      singles.push(u);
+    }
+  }
+
+  const entries = [];
+  for (const [repo, items] of repoBuckets.entries()) {
+    if (items.length >= 2) {
+      const availItems = items.filter((x) => x.status === "update-available");
+      const modItems = items.filter((x) => x.status === "local-modified");
+      const rank = availItems.length > 0 ? 0 : modItems.length > 0 ? 1 : 4;
+      entries.push({ kind: "suite", rank, repo, items, availItems });
+    } else {
+      singles.push(items[0]);
+    }
+  }
+
+  const order = { "update-available": 0, "local-modified": 1, error: 2, untracked: 3, "up-to-date": 4, "local-owned": 5 };
+  for (const u of singles) {
+    entries.push({ kind: "single", rank: order[u.status] ?? 9, u });
+  }
+  entries.sort((a, b) => a.rank - b.rank);
+
+  listEl.innerHTML = entries
+    .map((entry) => {
+      if (entry.kind === "single") return renderSingleUpdateCard(entry.u);
+
+      const { repo, items, availItems } = entry;
+      const expanded = state.expandedUpdateSuites.has(repo);
+      const rep = availItems[0] ?? items[0];
+      const allMain = items.every((x) => x.channel === "main");
+      const trackBadge =
+        rep.trackUsed === "release"
+          ? `<span class="pill trigger-auto">Release 正式版</span>`
+          : rep.trackUsed === "main"
+            ? `<span class="pill">main 分支</span>`
+            : "";
+      const verBadge = rep.remoteVersion
+        ? `<span class="pill" style="font-family:var(--font-mono)">${esc(rep.remoteVersion)}</span>`
+        : "";
+      const statusPill =
+        availItems.length > 0
+          ? `<span class="pill update-ready">${availItems.length} / ${items.length} 个待升级</span>`
+          : `<span class="pill tool-on">整套 ${items.length} 个均最新</span>`;
+
+      const relLink = rep.releaseUrl
+        ? ` · <a href="${esc(rep.releaseUrl)}" target="_blank" rel="noreferrer" style="color:var(--accent)">查看 Release</a>`
+        : "";
+      const dateStr = rep.remoteCommitDate ? ` · ${rep.remoteCommitDate.slice(0, 10)}` : "";
+      const availNamesJson = esc(JSON.stringify(availItems.map((x) => x.name)));
+      const allNamesJson = esc(JSON.stringify(items.map((x) => x.name)));
+      const notes = availItems.length > 0 ? (rep.releaseNotes || rep.remoteCommitMessage || "") : "";
+
+      const membersHtml = items
+        .map((m) => {
+          const meta = UPDATE_LABELS[m.status] ?? { label: m.status, cls: "pill" };
+          const ver = m.remoteVersion
+            ? `${m.localVersion ?? m.localSha ?? "local"} → ${m.remoteVersion}`
+            : m.remoteSha
+              ? `${m.localSha ?? "local"} → ${m.remoteSha}`
+              : "";
+          const btn =
+            m.status === "update-available"
+              ? `<button class="btn btn-secondary btn-sm" data-apply-update="${esc(m.name)}">单独升级</button>`
+              : m.status === "local-modified"
+                ? `<button class="btn btn-warn btn-sm" data-force-update="${esc(m.name)}">备份覆盖</button>`
+                : "";
+          return `
+            <div class="suite-member-row">
+              <div>
+                <span style="font-family:var(--font-mono);font-weight:600">${esc(m.name)}</span>
+                <span class="${meta.cls}" style="margin-left:6px">${esc(meta.label)}</span>
+                ${ver ? `<span class="hint" style="margin-left:8px;font-family:var(--font-mono);font-size:11.5px">${esc(ver)}</span>` : ""}
+              </div>
+              <div>${btn}</div>
+            </div>
+          `;
+        })
+        .join("");
+
+      return `
+        <div class="suite-group ${expanded ? "expanded" : ""}">
+          <div class="suite-header" data-toggle-update-suite="${esc(repo)}">
+            <div class="suite-head-left">
+              <span class="suite-chevron">▶</span>
+              <div>
+                <div class="suite-title">
+                  <span>${esc(repo)}</span>
+                  <span class="pill">仓库套件 · ${items.length} 个技能</span>
+                  ${statusPill}
+                  ${trackBadge}
+                  ${verBadge}
+                </div>
+                <div class="suite-sub">同仓库技能已聚合展示${dateStr}${relLink} · 点击展开可查看单个成员</div>
+              </div>
+            </div>
+            <div class="suite-head-right" onclick="event.stopPropagation()">
+              <button type="button" class="btn-link" data-switch-suite-channel='${allNamesJson}' data-suite-repo="${esc(repo)}" data-next-channel="${allMain ? "stable" : "main"}">${allMain ? "整套切回 Release" : "整套切到 main"}</button>
+              ${availItems.length > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-update-suite='${availNamesJson}' data-suite-repo="${esc(repo)}" data-suite-ver="${esc(rep.remoteVersion ?? "最新版")}" data-suite-notes="${esc(notes)}">一键升级套件 (${availItems.length})</button>` : ""}
+            </div>
+          </div>
+          ${notes ? `<div class="suite-notes-wrap"><div class="release-excerpt">${esc(notes)}</div></div>` : ""}
+          <div class="suite-body" ${expanded ? "" : "hidden"}>
+            ${membersHtml}
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function renderDoctorView() {
+  const defs = state.report.defects;
+  const defsEl = $("#defects-list");
+  if (defs.length === 0) {
+    defsEl.innerHTML = `<div class="item-card"><div class="item-card-body"><div class="item-card-title">✅ 全部技能运行健康</div><p class="item-card-sub">所有已开启技能的路径、快捷链接和配套工具都正常。</p></div></div>`;
+  } else {
+    defsEl.innerHTML = defs
+      .map((d) => {
+        const sevLabel = d.severity === "HIGH" ? "高优先级" : d.severity === "MEDIUM" ? "中度提示" : "轻微提醒";
+        const sevCls = d.severity === "HIGH" ? "pill danger" : "pill warn";
+        return `
+          <div class="item-card">
+            <div class="item-card-body">
+              <div class="item-card-title">
+                <span class="${sevCls}">${sevLabel}</span>
+                <span>${esc(d.skill)}</span>
+                <span class="pill">${esc(AGENT_LABELS[d.agent] ?? d.agent)}</span>
+              </div>
+              <p class="item-card-sub">${esc(d.detail)}</p>
+              <p class="item-card-tip">建议处理：${esc(d.suggestion)}</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" data-open-drawer="${esc(d.skill)}">查看详情</button>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  const diffs = state.report.diffs;
+  const diffsEl = $("#diffs-list");
+  if (diffs.length === 0) {
+    diffsEl.innerHTML = `<div class="item-card"><div class="item-card-body"><div class="item-card-title">✅ 没有多份重复安装</div><p class="item-card-sub">跨工具共享的技能都已经统一成同一份源文件。</p></div></div>`;
+  } else {
+    diffsEl.innerHTML = diffs
+      .map((df) => {
+        const info = DIFF_LABELS[df.category] ?? { tag: df.category, cls: "pill", tip: df.summary };
+        const sideA = df.agentsA.map((a) => AGENT_LABELS[a] ?? a).join("、");
+        const sideB = df.agentsB.map((a) => AGENT_LABELS[a] ?? a).join("、");
+        return `
+          <div class="item-card">
+            <div class="item-card-body">
+              <div class="item-card-title">
+                <span>${esc(df.name)}</span>
+                <span class="${info.cls}">${esc(info.tag)}</span>
+              </div>
+              <p class="item-card-sub">同时出现在「${esc(sideA)}」和「${esc(sideB)}」</p>
+              <p class="item-card-tip">${esc(info.tip)}</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" data-open-drawer="${esc(df.name)}">查看详情</button>
+          </div>
+        `;
+      })
+      .join("");
+  }
+}
+
+async function openDrawer(skillName) {
+  state.drawerSkill = skillName;
+  $("#drawer-backdrop").hidden = false;
+  $("#detail-drawer").classList.add("open");
+  $("#detail-drawer").setAttribute("aria-hidden", "false");
+  $("#drawer-name").textContent = skillName;
+  $("#drawer-md").textContent = "正在读取技能说明...";
+
+  try {
+    const data = await api(`/api/skill-detail?name=${encodeURIComponent(skillName)}`);
+    const sk = data.skill;
+
+    $("#drawer-badges").innerHTML = `
+      <span class="pill ${sk.visibility === "slash-only" ? "trigger-manual" : "trigger-auto"}" title="${sk.visibility === "slash-only" ? "disable-model-invocation: true，仅手动 /命令触发" : "允许模型自动发现并调用"}">
+        ${sk.visibility === "slash-only" ? "/slash 手动触发" : "auto 自动触发"}
+      </span>
+      <span class="pill">${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</span>
+    `;
+    $("#drawer-desc").textContent = sk.description || "该技能未填写简介，可阅读下方原文了解用途。";
+
+    // Per-agent independent switches
+    const byAgent = new Map();
+    for (const inst of sk.instances) {
+      byAgent.set(inst.agent, inst);
+    }
+    $("#drawer-agents").innerHTML = Array.from(byAgent.entries())
+      .map(([agent, inst]) => {
+        const isOn = inst.status === "active";
+        return `
+          <div class="agent-switch-row">
+            <div>
+              <div class="agent-switch-name">${esc(AGENT_LABELS[agent] ?? agent)}</div>
+              <div class="agent-switch-path">${esc(inst.isLink ? "快捷链接 → " + (inst.linkTarget ?? "") : inst.path)}</div>
+            </div>
+            <label class="switch-wrap">
+              <span class="switch-state ${isOn ? "on" : ""}">${isOn ? "已启用" : "已停用"}</span>
+              <button type="button" class="switch" role="switch" aria-checked="${isOn}" data-toggle-agent="${esc(agent)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}"></button>
+            </label>
+          </div>
+        `;
+      })
+      .join("");
+
+    // Source box
+    if (sk.source.repo) {
+      $("#drawer-source").innerHTML = `
+        <div>
+          <strong>${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</strong><br/>
+          <a href="https://github.com/${esc(sk.source.repo)}" target="_blank" rel="noreferrer" style="color:var(--accent)">github.com/${esc(sk.source.repo)}${sk.source.subpath ? "/" + esc(sk.source.subpath) : ""}</a>
+        </div>
+        <button class="btn btn-secondary btn-sm" data-bind="${esc(sk.name)}" data-repo="${esc(sk.source.repo)}" data-subpath="${esc(sk.source.subpath ?? "")}">修改来源</button>
+      `;
+    } else if (sk.owner === "local-dev-repo" || sk.owner === "app-bundled") {
+      $("#drawer-source").innerHTML = `<div><strong>${esc(OWNER_LABELS[sk.owner])}</strong><br/><span style="color:var(--muted)">由本机仓库或对应软件自行维护</span></div>`;
+    } else {
+      $("#drawer-source").innerHTML = `
+        <div><strong>暂未关联上游仓库</strong><br/><span style="color:var(--muted)">绑定 GitHub 后可一键查新版并安全升级</span></div>
+        <button class="btn btn-primary btn-sm" data-bind="${esc(sk.name)}" data-repo="" data-subpath="">关联 GitHub</button>
+      `;
+    }
+
+    // Defects block
+    const defBlock = $("#drawer-defects-block");
+    if (sk.defects.length > 0) {
+      defBlock.hidden = false;
+      $("#drawer-defects").innerHTML = sk.defects
+        .map((d) => `<div class="safe-tip" style="margin-bottom:6px"><strong>${esc(d.detail)}</strong><p>${esc(d.suggestion)}</p></div>`)
+        .join("");
+    } else {
+      defBlock.hidden = true;
+    }
+
+    $("#drawer-md").textContent = data.markdown || "(无 SKILL.md 内容)";
+  } catch (err) {
+    $("#drawer-md").textContent = `加载失败：${err.message}`;
+  }
+}
+
+function closeDrawer() {
+  state.drawerSkill = null;
+  $("#drawer-backdrop").hidden = true;
+  $("#detail-drawer").classList.remove("open");
+  $("#detail-drawer").setAttribute("aria-hidden", "true");
+}
+
+function confirmAction({ title, desc, items = [], changelog = "", note = "", danger = false, okText = "确认执行" }) {
+  return new Promise((resolve) => {
+    const dlg = $("#confirm-dialog");
+    $("#confirm-title").textContent = title;
+    $("#confirm-desc").textContent = desc;
+
+    const itemsEl = $("#confirm-items");
+    if (items.length > 0) {
+      itemsEl.hidden = false;
+      itemsEl.innerHTML = items.map((n) => `<span class="pill">${esc(n)}</span>`).join("");
+    } else {
+      itemsEl.hidden = true;
+    }
+
+    const clEl = $("#confirm-changelog");
+    if (changelog) {
+      clEl.hidden = false;
+      clEl.textContent = changelog;
+    } else {
+      clEl.hidden = true;
+    }
+
+    const noteEl = $("#confirm-note");
+    if (note) {
+      noteEl.hidden = false;
+      noteEl.textContent = note;
+      noteEl.className = danger ? "confirm-note danger" : "confirm-note";
+    } else {
+      noteEl.hidden = true;
+    }
+
+    const okBtn = $("#confirm-ok");
+    const cancelBtn = $("#confirm-cancel");
+    okBtn.textContent = okText;
+    okBtn.className = danger ? "btn btn-danger" : "btn btn-primary";
+
+    const cleanup = (result) => {
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      dlg.oncancel = null;
+      if (dlg.open) dlg.close();
+      resolve(result);
+    };
+
+    okBtn.onclick = () => cleanup(true);
+    cancelBtn.onclick = () => cleanup(false);
+    dlg.oncancel = (e) => { e.preventDefault(); cleanup(false); };
+    dlg.showModal();
+  });
+}
+
+async function toggleSkills(action, names, agents = undefined) {
+  const endpoint = action === "disable" ? "/api/disable" : "/api/enable";
+  const reverseAction = action === "disable" ? "enable" : "disable";
+  try {
+    const data = await api(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ names, agents }),
+    });
+    state.report = data.report;
+    state.selected.clear();
+    renderAll();
+    if (state.drawerSkill) openDrawer(state.drawerSkill);
+    $("#reload-banner").hidden = false;
+    const verb = action === "disable" ? "已停用" : "已启用";
+    const label = names.length === 1 ? `「${names[0]}」` : `${names.length} 个技能`;
+    showToast(`${verb} ${label}（Agent 同步可能有几秒延迟）`, () => toggleSkills(reverseAction, names, agents));
+  } catch (err) {
+    showToast(`操作失败：${err.message}`);
+  }
+}
+
+async function runCheckUpdates() {
+  const btn = $("#btn-check-updates");
+  const txt = $("#btn-check-text");
+  btn.disabled = true;
+  txt.textContent = "正在连接 GitHub 检查...";
+  try {
+    const data = await api("/api/check-updates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    state.updates = data.results;
+    renderAll();
+    const avail = state.updates.filter((u) => u.status === "update-available").length;
+    showToast(avail > 0 ? `检查完成：发现 ${avail} 个技能有新版本` : "检查完成：已追踪技能全部为最新版");
+  } catch (err) {
+    showToast(`检查失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    txt.textContent = "检查全部更新";
+  }
+}
+
+async function runApplyUpdates(names, force = false) {
+  showToast(`正在为 ${names.length} 个技能创建备份并升级...`);
+  try {
+    const data = await api("/api/update", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ names, force }),
+    });
+    state.report = data.report;
+    const okCount = data.results.filter((r) => r.updated).length;
+    showToast(`升级完成：成功 ${okCount} / ${names.length} 个（旧版已自动备份）`);
+    await runCheckUpdates();
+  } catch (err) {
+    showToast(`升级失败：${err.message}`);
+  }
+}
+
+function switchView(viewName) {
+  state.view = viewName;
+  document.querySelectorAll(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.view === viewName));
+  const showSkillsPanel = viewName === "skills" || viewName === "paused";
+  $("#view-skills").hidden = !showSkillsPanel;
+  $("#view-updates").hidden = viewName !== "updates";
+  $("#view-doctor").hidden = viewName !== "doctor";
+  $("#page-title").textContent = VIEW_META[viewName].title;
+  $("#page-desc").textContent = VIEW_META[viewName].desc;
+
+  if (viewName === "paused") {
+    state.filter = "standby";
+    document.querySelectorAll("#status-filters .seg-btn").forEach((b) =>
+      b.classList.toggle("active", b.dataset.filter === "standby")
+    );
+    renderSkillsList();
+  } else if (viewName === "skills" && state.filter === "standby") {
+    state.filter = "all";
+    document.querySelectorAll("#status-filters .seg-btn").forEach((b) =>
+      b.classList.toggle("active", b.dataset.filter === "all")
+    );
+    renderSkillsList();
+  }
+}
+
+const bindState = {
+  detectedSubpath: null,
+  manualEdited: false,
+};
+
+function resetBindDetectUI() {
+  bindState.detectedSubpath = null;
+  bindState.manualEdited = false;
+  $("#bind-detect-status").hidden = true;
+  $("#bind-candidates").hidden = true;
+  $("#bind-candidates").innerHTML = "";
+  $("#bind-advanced").open = false;
+}
+
+function showDetectStatus(msg, cls = "") {
+  const el = $("#bind-detect-status");
+  el.textContent = msg;
+  el.className = `detect-status ${cls}`.trim();
+  el.hidden = false;
+}
+
+function renderBindCandidates(candidates) {
+  const box = $("#bind-candidates");
+  if (!candidates || candidates.length === 0) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = candidates
+    .map((c) => {
+      const label = c === "" ? "(仓库根目录)" : c;
+      const sel = bindState.detectedSubpath === c ? "selected" : "";
+      return `<button type="button" class="cand-btn ${sel}" data-pick-subpath="${esc(c)}">${esc(label)}</button>`;
+    })
+    .join("");
+}
+
+function openBindModal(name, repo, subpath) {
+  resetBindDetectUI();
+  $("#bind-skill-name").textContent = name;
+  $("#bind-repo").value = repo || "";
+  $("#bind-subpath").value = subpath || "";
+  if (subpath) {
+    bindState.detectedSubpath = subpath;
+    bindState.manualEdited = true;
+    $("#bind-advanced").open = true;
+  }
+  $("#bind-dialog").showModal();
+}
+
+async function runBindDetect() {
+  const name = $("#bind-skill-name").textContent;
+  const repo = $("#bind-repo").value.trim();
+  if (!repo) {
+    showDetectStatus("请先输入 GitHub 仓库地址。", "warn");
+    return;
+  }
+  const btn = $("#bind-detect-btn");
+  btn.disabled = true;
+  btn.textContent = "扫描中...";
+  showDetectStatus(`正在扫描仓库，寻找「${name}」对应的 SKILL.md...`);
+  $("#bind-candidates").hidden = true;
+  try {
+    const data = await api("/api/detect-subpath", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, repo }),
+    });
+    if (data.matchedSubpath !== null && data.matchedSubpath !== undefined) {
+      bindState.detectedSubpath = data.matchedSubpath;
+      bindState.manualEdited = true;
+      $("#bind-subpath").value = data.matchedSubpath;
+      const where = data.matchedSubpath ? `${data.matchedSubpath}/SKILL.md` : "仓库根目录 (SKILL.md)";
+      showDetectStatus(`✅ 已自动定位到：${data.repo} → ${where}`, "ok");
+      if (data.candidates && data.candidates.length > 1) {
+        renderBindCandidates(data.candidates);
+      }
+    } else if (data.reason === "ambiguous") {
+      showDetectStatus(`仓库 ${data.repo} 中有 ${data.candidates.length} 个 Skill，未找到精确同名目录，请直接点选下方对应目录：`, "warn");
+      renderBindCandidates(data.candidates);
+    } else {
+      showDetectStatus(`未在 ${data.repo} 中扫描到 SKILL.md，请确认地址或展开下方手动填写。`, "danger");
+    }
+  } catch (err) {
+    showDetectStatus(`识别失败：${err.message}`, "danger");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "自动识别";
+  }
+}
+
+// Navigation & Filters
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => switchView(btn.dataset.view));
+});
+$("#reload-banner-close").addEventListener("click", () => { $("#reload-banner").hidden = true; });
+$("#card-goto-paused").addEventListener("click", () => switchView("paused"));
+$("#card-goto-updates").addEventListener("click", () => switchView("updates"));
+$("#card-goto-doctor").addEventListener("click", () => switchView("doctor"));
+$("#btn-restore-all-paused").addEventListener("click", async () => {
+  const names = state.report.skills.filter((s) => s.standbyAgents.length > 0).map((s) => s.name);
+  if (names.length === 0) return;
+  const ok = await confirmAction({
+    title: `确认一键启用全部 ${names.length} 个已停用技能？`,
+    desc: "它们将原样恢复到各自的 Agent 技能目录中（Junction 链接自动重建）。",
+    items: names,
+    note: "提示：磁盘操作立即完成，Agent 后台监听与缓存同步可能有数秒延迟（通常下一轮自动生效；若未刷新可新建对话）。",
+    okText: "确认启用",
+  });
+  if (ok) toggleSkills("enable", names);
+});
+
+document.querySelectorAll(".agent-nav").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".agent-nav").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.agent = btn.dataset.agent;
+    switchView("skills");
+    renderSkillsList();
+  });
+});
+
+$("#status-filters").addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn) return;
+  document.querySelectorAll("#status-filters .seg-btn").forEach((b) => b.classList.remove("active"));
+  btn.classList.add("active");
+  state.filter = btn.dataset.filter;
+  renderSkillsList();
+});
+
+$("#search-input").addEventListener("input", (e) => {
+  state.search = e.target.value;
+  renderSkillsList();
+});
+$("#sort-select").addEventListener("change", (e) => {
+  state.sort = e.target.value;
+  renderSkillsList();
+});
+$("#group-mode-toggle").addEventListener("click", (e) => {
+  const btn = e.target.closest(".seg-btn");
+  if (!btn) return;
+  document.querySelectorAll("#group-mode-toggle .seg-btn").forEach((b) => b.classList.remove("active"));
+  btn.classList.add("active");
+  state.groupMode = btn.dataset.groupMode;
+  renderSkillsList();
+});
+$("#check-all").addEventListener("change", (e) => {
+  const rows = getFilteredSkills();
+  if (e.target.checked) rows.forEach((r) => state.selected.add(r.name));
+  else rows.forEach((r) => state.selected.delete(r.name));
+  renderSkillsList();
+});
+
+// Delegated interactions
+document.addEventListener("click", (e) => {
+  const chk = e.target.closest(".row-check");
+  if (chk) {
+    if (chk.checked) state.selected.add(chk.dataset.name);
+    else state.selected.delete(chk.dataset.name);
+    updateBatchDock();
+    return;
+  }
+
+  const toggle = e.target.closest("[data-toggle-skill]");
+  if (toggle) {
+    const skillName = toggle.dataset.toggleSkill;
+    const isOn = toggle.dataset.currentlyOn === "true";
+    const specificAgent = toggle.dataset.toggleAgent
+      ? [toggle.dataset.toggleAgent]
+      : state.agent !== "all"
+        ? [state.agent]
+        : undefined;
+    toggleSkills(isOn ? "disable" : "enable", [skillName], specificAgent);
+    return;
+  }
+
+  const bind = e.target.closest("[data-bind]");
+  if (bind) {
+    e.stopPropagation();
+    openBindModal(bind.dataset.bind, bind.dataset.repo, bind.dataset.subpath);
+    return;
+  }
+
+  const drawerTrigger = e.target.closest("[data-open-drawer]");
+  if (drawerTrigger) {
+    openDrawer(drawerTrigger.dataset.openDrawer);
+    return;
+  }
+
+  const upd = e.target.closest("[data-apply-update]");
+  if (upd) {
+    const name = upd.dataset.applyUpdate;
+    const info = getUpdateFor(name);
+    const verJump = info?.remoteVersion
+      ? `${info.localVersion ? info.localVersion + " → " : ""}${info.remoteVersion}`
+      : info?.remoteSha
+        ? `${info.localSha ?? "local"} → ${info.remoteSha}`
+        : "最新版";
+    const copiesTip =
+      info?.copiesCount && info.copiesCount > 1
+        ? `将自动同步更新全部 ${info.copiesCount} 份本地物理副本。`
+        : "";
+    confirmAction({
+      title: `确认安全升级「${name}」（${verJump}）？`,
+      desc: info?.source?.repo
+        ? `来源：${info.source.repo}（${info.trackUsed === "release" ? "Release 正式版" : "main 分支"}）。${copiesTip}`
+        : `将从上游源拉取最新版本。${copiesTip}`,
+      changelog: info?.releaseNotes || info?.remoteCommitMessage || "",
+      note: "安全保障：写入前会自动将当前旧版完整备份至 ~/.skill-master/snapshots/，并自动保留 config/servers.json 等私有配置。",
+      okText: "确认升级",
+    }).then((ok) => { if (ok) runApplyUpdates([name], false); });
+    return;
+  }
+
+  const suiteToggle = e.target.closest("[data-toggle-suite]");
+  if (suiteToggle) {
+    const key = suiteToggle.dataset.toggleSuite;
+    if (state.expandedSuites.has(key)) state.expandedSuites.delete(key);
+    else state.expandedSuites.add(key);
+    renderSkillsList();
+    return;
+  }
+
+  const updSuiteToggle = e.target.closest("[data-toggle-update-suite]");
+  if (updSuiteToggle) {
+    const repo = updSuiteToggle.dataset.toggleUpdateSuite;
+    if (state.expandedUpdateSuites.has(repo)) state.expandedUpdateSuites.delete(repo);
+    else state.expandedUpdateSuites.add(repo);
+    renderUpdatesView();
+    return;
+  }
+
+  const suiteDis = e.target.closest("[data-suite-disable]");
+  if (suiteDis) {
+    const names = JSON.parse(suiteDis.dataset.suiteDisable);
+    const label = suiteDis.dataset.suiteLabel;
+    const agents = state.agent !== "all" ? [state.agent] : undefined;
+    confirmAction({
+      title: `确认停用整个套件「${label}」（共 ${names.length} 个技能）？`,
+      desc: "套件内所有技能都会安全移入 Standby 暂存区（不删文件），随时可在「已停用」页一键启用。",
+      items: names,
+      note: "提示：磁盘操作立即完成，Agent 后台监听与缓存同步可能有数秒延迟。",
+      okText: "确认停用整套",
+    }).then((ok) => { if (ok) toggleSkills("disable", names, agents); });
+    return;
+  }
+
+  const suiteEn = e.target.closest("[data-suite-enable]");
+  if (suiteEn) {
+    const names = JSON.parse(suiteEn.dataset.suiteEnable);
+    const label = suiteEn.dataset.suiteLabel;
+    const agents = state.agent !== "all" ? [state.agent] : undefined;
+    confirmAction({
+      title: `确认启用整个套件「${label}」（共 ${names.length} 个技能）？`,
+      desc: "套件内所有已停用技能将原样恢复到各自的 Agent 目录。",
+      items: names,
+      note: "提示：磁盘操作立即完成，Agent 后台监听与缓存同步可能有数秒延迟。",
+      okText: "确认启用整套",
+    }).then((ok) => { if (ok) toggleSkills("enable", names, agents); });
+    return;
+  }
+
+  const updSuite = e.target.closest("[data-update-suite]");
+  if (updSuite) {
+    const names = JSON.parse(updSuite.dataset.updateSuite);
+    const repo = updSuite.dataset.suiteRepo;
+    const ver = updSuite.dataset.suiteVer;
+    const notes = updSuite.dataset.suiteNotes || "";
+    confirmAction({
+      title: `确认一键升级套件「${repo}」至 ${ver}（${names.length} 个技能）？`,
+      desc: "将统一从该仓库拉取对应版本的最新文件并同步到所有物理副本。",
+      items: names,
+      changelog: notes,
+      note: "安全保障：升级前自动备份每个技能的当前旧版至 ~/.skill-master/snapshots/，并跳过本地已修改项。",
+      okText: `确认升级整套 (${names.length})`,
+    }).then((ok) => { if (ok) runApplyUpdates(names, false); });
+    return;
+  }
+
+  const chSuite = e.target.closest("[data-switch-suite-channel]");
+  if (chSuite) {
+    const names = JSON.parse(chSuite.dataset.switchSuiteChannel);
+    const repo = chSuite.dataset.suiteRepo;
+    const nextChannel = chSuite.dataset.nextChannel;
+    showToast(`正在将套件「${repo}」切换到 ${nextChannel === "main" ? "main 主干" : "Release 稳定版"} 并重新检查...`);
+    api("/api/set-channel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ names, channel: nextChannel }),
+    })
+      .then((data) => {
+        state.report = data.report;
+        for (const r of data.updateResults || []) {
+          const idx = state.updates.findIndex((x) => x.name === r.name);
+          if (idx >= 0) state.updates[idx] = r;
+          else state.updates.push(r);
+        }
+        renderAll();
+        showToast(`已切换套件「${repo}」轨道为 ${nextChannel === "main" ? "main 主干" : "Release 稳定版"}`);
+      })
+      .catch((err) => showToast(`切换失败：${err.message}`));
+    return;
+  }
+
+  const chBtn = e.target.closest("[data-switch-channel]");
+  if (chBtn) {
+    const name = chBtn.dataset.switchChannel;
+    const nextChannel = chBtn.dataset.nextChannel;
+    showToast(`正在将「${name}」切换到 ${nextChannel === "main" ? "main 主干" : "Release 稳定版"} 并重新检查...`);
+    api("/api/set-channel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, channel: nextChannel }),
+    })
+      .then((data) => {
+        state.report = data.report;
+        if (data.updateResult) {
+          const idx = state.updates.findIndex((x) => x.name === name);
+          if (idx >= 0) state.updates[idx] = data.updateResult;
+          else state.updates.push(data.updateResult);
+        }
+        renderAll();
+        showToast(`已切换「${name}」轨道为 ${nextChannel === "main" ? "main 主干" : "Release 稳定版"}`);
+      })
+      .catch((err) => showToast(`切换失败：${err.message}`));
+    return;
+  }
+
+  const fupd = e.target.closest("[data-force-update]");
+  if (fupd) {
+    const name = fupd.dataset.forceUpdate;
+    confirmAction({
+      title: `确认覆盖本地修改并升级「${name}」？`,
+      desc: "系统检测到你在本地修改过该技能的内容。继续操作将用上游最新版本覆盖你的本地改动。",
+      note: "高危操作提示：当前版本会先完整快照备份到 ~/.skill-master/snapshots/，如有需要仍可手动回滚。",
+      danger: true,
+      okText: "先备份并覆盖升级",
+    }).then((ok) => { if (ok) runApplyUpdates([name], true); });
+    return;
+  }
+});
+
+$("#btn-batch-disable").addEventListener("click", async () => {
+  const names = Array.from(state.selected);
+  if (names.length === 0) return;
+  const agents = state.agent !== "all" ? [state.agent] : undefined;
+  const ok = await confirmAction({
+    title: `确认批量停用这 ${names.length} 个技能？`,
+    desc: "停用不会删除文件，目录将安全移入 ~/.skill-master/standby/（快捷链接仅摘除不碰源仓库），随时可在「已停用」页恢复。",
+    items: names,
+    note: "提示：磁盘操作立即完成，Agent 后台监听与缓存同步可能有数秒延迟（通常下一轮自动生效；若未刷新可新建对话）。",
+    okText: "确认停用",
+  });
+  if (ok) toggleSkills("disable", names, agents);
+});
+$("#btn-batch-enable").addEventListener("click", async () => {
+  const names = Array.from(state.selected);
+  if (names.length === 0) return;
+  const agents = state.agent !== "all" ? [state.agent] : undefined;
+  const ok = await confirmAction({
+    title: `确认批量启用这 ${names.length} 个技能？`,
+    desc: "所选技能将原样恢复到各自的 Agent 技能目录。",
+    items: names,
+    note: "提示：磁盘操作立即完成，Agent 后台监听与缓存同步可能有数秒延迟（通常下一轮自动生效；若未刷新可新建对话）。",
+    okText: "确认启用",
+  });
+  if (ok) toggleSkills("enable", names, agents);
+});
+$("#btn-batch-clear").addEventListener("click", () => {
+  state.selected.clear();
+  $("#check-all").checked = false;
+  renderSkillsList();
+});
+
+$("#drawer-close").addEventListener("click", closeDrawer);
+$("#drawer-backdrop").addEventListener("click", closeDrawer);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.drawerSkill) closeDrawer();
+});
+
+$("#btn-refresh").addEventListener("click", () => loadScan().then(() => showToast("已重新扫描本机技能")));
+$("#btn-check-updates").addEventListener("click", runCheckUpdates);
+$("#btn-check-updates-2").addEventListener("click", runCheckUpdates);
+$("#btn-update-all").addEventListener("click", async () => {
+  const names = state.updates.filter((u) => u.status === "update-available").map((u) => u.name);
+  if (names.length === 0) return;
+  const ok = await confirmAction({
+    title: `确认一键安全升级全部 ${names.length} 个技能？`,
+    desc: "将逐个从各自对应的上游仓库拉取最新版本。",
+    items: names,
+    note: "安全保障：每个技能升级前都会自动创建回滚快照（~/.skill-master/snapshots/），并跳过已被本地修改的受保护技能。",
+    okText: `确认升级 ${names.length} 个`,
+  });
+  if (ok) runApplyUpdates(names, false);
+});
+
+$("#bind-cancel").addEventListener("click", () => $("#bind-dialog").close());
+$("#bind-detect-btn").addEventListener("click", runBindDetect);
+$("#bind-repo").addEventListener("input", () => {
+  bindState.detectedSubpath = null;
+  bindState.manualEdited = false;
+});
+$("#bind-subpath").addEventListener("input", () => {
+  bindState.manualEdited = true;
+  bindState.detectedSubpath = $("#bind-subpath").value.trim();
+});
+$("#bind-candidates").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-pick-subpath]");
+  if (!btn) return;
+  const sub = btn.dataset.pickSubpath;
+  bindState.detectedSubpath = sub;
+  bindState.manualEdited = true;
+  $("#bind-subpath").value = sub;
+  document.querySelectorAll("#bind-candidates .cand-btn").forEach((b) =>
+    b.classList.toggle("selected", b === btn)
+  );
+  showDetectStatus(`已选择目录：${sub || "(仓库根目录)"}，点击「自动识别并保存」即可完成关联。`, "ok");
+});
+$("#bind-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("#bind-skill-name").textContent;
+  const repo = $("#bind-repo").value.trim();
+  const subpath = $("#bind-subpath").value.trim();
+  const submitBtn = $("#bind-submit-btn");
+  submitBtn.disabled = true;
+  submitBtn.textContent = "处理中...";
+  try {
+    const res = await fetch("/api/bind", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        repo,
+        subpath,
+        manualSubpath: bindState.manualEdited,
+      }),
+    });
+    const data = await res.json();
+    if (data.needsSelection) {
+      showDetectStatus(data.error, "warn");
+      renderBindCandidates(data.candidates);
+      return;
+    }
+    if (!res.ok || data.ok === false) {
+      showDetectStatus(data.error || "关联失败", "danger");
+      return;
+    }
+    state.report = data.report;
+    $("#bind-dialog").close();
+    renderAll();
+    if (state.drawerSkill === name) openDrawer(name);
+    const subLabel = data.binding.subpath ? `/${data.binding.subpath}` : "（根目录）";
+    showToast(`已自动关联「${name}」→ ${data.binding.repo}${subLabel}`);
+  } catch (err) {
+    showDetectStatus(`关联失败：${err.message}`, "danger");
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = "自动识别并保存";
+  }
+});
+
+$("#toast-undo").addEventListener("click", () => {
+  if (state.lastUndo) {
+    const fn = state.lastUndo;
+    state.lastUndo = null;
+    $("#toast").hidden = true;
+    fn();
+  }
+});
+
+$("#btn-theme").addEventListener("click", () => {
+  const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+  document.documentElement.setAttribute("data-theme", isDark ? "light" : "dark");
+  $("#theme-label").textContent = isDark ? "切换深色外观" : "切换浅色外观";
+});
+
+loadScan().catch((err) => showToast(`加载失败：${err.message}`));

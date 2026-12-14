@@ -1,0 +1,46 @@
+# Skill Master v0.1
+
+跨 Agent（Claude Code / Codex / Antigravity / Gemini CLI）的 **AI 技能管家**：支持套件聚合、停用暂存（Standby）、Release 优先全渠道安全更新与运行时体检。
+
+- **零运行时外部依赖**（纯 Node.js 22+ TypeScript，原生 `node:sqlite` + `fetch` + `http`）
+- **零常驻后台进程**：随开随用，关闭即退出
+- **不强抢文件所有权**：尊重 `npx skills`、`skills-manager`、个人自建 Git 仓与外部软件自带目录
+
+## 安装与全局命令
+
+```powershell
+cd D:\Dev\active\skill-master
+pnpm install
+pnpm build
+npm link
+```
+
+链接完成后，可在**任意终端目录**直接使用正式命令 **`skill-master`** 或短别名 **`sm`**：
+
+```powershell
+# 启动桌面级本地 Web 工作台（自动打开浏览器）
+skill-master ui
+# 或更短：
+sm ui
+
+# 运行时健康体检
+sm doctor
+
+# 全渠道检查上游更新（默认 Release 稳定版优先，无 Release 自动回退 main）
+sm check
+
+# 安全升级单个技能或整个仓库套件（自动备份快照 + 同步全部物理副本）
+sm update web-access
+sm update mattpocock/skills
+sm update --all
+
+# 停用 / 重新启用技能（不删文件，存于 ~/.skill-master/standby/）
+sm disable archify pptx
+sm enable archify pptx
+
+# 切换单个技能追踪轨道（stable 稳定版 / main 主干尝鲜）
+sm channel web-access main
+sm channel web-access stable
+```
+
+也可以直接双击项目根目录的 `Skill-Master.cmd` 启动本地工作台。
