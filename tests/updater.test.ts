@@ -67,5 +67,27 @@ describe("updater version normalization & channel switching", () => {
     expect(ambig.matchedSubpath).toBeNull();
     expect(ambig.reason).toBe("ambiguous");
     expect(ambig.candidates).toEqual(["skills/pdf", "skills/pptx", "skills/frontend-design"]);
+
+    // Dual-plugin layout (.agents/skills/<name> vs .cursor-plugin/skills/<name>)
+    expect(
+      matchSkillSubpathFromPaths("reverse-engineer-anything", [
+        ".agents/skills/reverse-engineer-anything/SKILL.md",
+        ".cursor-plugin/skills/reverse-engineer-anything/SKILL.md",
+      ])
+    ).toMatchObject({
+      matchedSubpath: ".agents/skills/reverse-engineer-anything",
+      reason: "exact-folder",
+    });
+
+    // Vendor-prefixed skill name (vercel-react-best-practices -> skills/react-best-practices)
+    expect(
+      matchSkillSubpathFromPaths("vercel-react-best-practices", [
+        "skills/react-best-practices/SKILL.md",
+        "skills/web-design-guidelines/SKILL.md",
+      ])
+    ).toMatchObject({
+      matchedSubpath: "skills/react-best-practices",
+      reason: "exact-folder",
+    });
   });
 });

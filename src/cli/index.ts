@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { exec } from "node:child_process";
+import readline from "node:readline/promises";
 
 // Silence Node 22 experimental SQLite warning so global `skill-master` / `sm` needs no --no-warnings flag
 const _origEmitWarning = process.emitWarning.bind(process);
@@ -10,11 +11,12 @@ process.emitWarning = ((warning: unknown, ...args: unknown[]) => {
 }) as typeof process.emitWarning;
 
 import type { AgentId, UpdateChannel } from "../types.js";
+import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
 import { computeSkillContentHash } from "../core/hash.js";
 import { ALL_AGENTS, getRuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
 import { bindUserSource, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
-import { disableSkill, enableSkill } from "../core/standby.js";
+import { stashSkill, unstashSkill } from "../core/stash.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
 import { startWebServer } from "../server/api.js";
 
@@ -23,7 +25,9 @@ function parseArgs(argv: string[]) {
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a.startsWith("--")) {
+    if (a === "-i") {
+      flags.interactive = true;
+    } else if (a.startsWith("--")) {
       const key = a.slice(2);
       const next = argv[i + 1];
       if (next && !next.startsWith("--")) {
@@ -52,7 +56,7 @@ function printBanner(): void {
   console.log(`
   ┌──────────────────────────────────────────────────────────┐
   │  Skill Master  v0.1.0  (alias: sm)                       │
-  │  Cross-Agent Skill Workbench · Standby · Safe Updater    │
+  │  Cross-Agent Skill Workbench · Stash · Safe Updater      │
   └──────────────────────────────────────────────────────────┘`);
 }
 
@@ -66,14 +70,18 @@ Usage:
   skill-master doctor [--json]                (or: sm doctor)
       Run runtime reliability & cross-agent diff diagnostics
 
-  skill-master list [--status active|standby|all] [--agent agents|claude|codex|gemini]
-      List all active & standby skills with owner, visibility, and source
+  skill-master list [--status active|stashed|all] [--agent agents|claude|codex|gemini]
+      List all active & stashed skills with owner, visibility, and source
 
-  skill-master disable <name...> [--agent claude,agents] [--dry-run]
-      Disable skill(s) into ~/.skill-master/standby/ (non-destructive, Junction-safe)
+  skill-master stash <name...> [--agent claude,agents] [--dry-run]   (alias: disable)
+      Stash skill(s) into ~/.skill-master/stash/ (non-destructive, Junction-safe)
 
-  skill-master enable <name...> [--agent claude,agents] [--dry-run]
-      Re-enable skill(s) from standby back to their exact original agent directory
+  skill-master unstash <name...> [--agent claude,agents] [--dry-run] (aliases: pop, enable)
+      Restore stashed skill(s) back to their exact original agent directory
+
+  skill-master discover [name...] [--interactive|-i] [--json]  (or: sm discover)
+      Discover candidate GitHub sources (skills.sh + SkillHub + local clues + GitHub)
+      Read-only by default; pass -i to interactively confirm and bind candidates
 
   skill-master bind <name> <owner/repo> [--subpath dir] [--branch main]
       Bind an upstream GitHub repository to an untracked skill
@@ -113,7 +121,7 @@ async function main(): Promise<void> {
       const s = report.summary;
       console.log(`\n=== Skill Master Doctor (${report.scannedAt}) ===`);
       console.log(
-        `Skills: ${s.totalUnique} unique (${s.activeUnique} active, ${s.standbyOnlyUnique} standby-only)`
+        `Skills: ${s.totalUnique} unique (${s.activeUnique} active, ${s.stashedOnlyUnique} stashed-only)`
       );
       console.log(
         `By Agent (active): agents=${s.byAgentActive.agents}, claude=${s.byAgentActive.claude}, codex=${s.byAgentActive.codex}, gemini=${s.byAgentActive.gemini}`
@@ -155,10 +163,12 @@ async function main(): Promise<void> {
       const agentFilter = typeof flags.agent === "string" ? (flags.agent as AgentId) : undefined;
       let list = report.skills;
       if (statusFilter === "active") list = list.filter((s) => s.activeAgents.length > 0);
-      if (statusFilter === "standby") list = list.filter((s) => s.standbyAgents.length > 0);
+      if (statusFilter === "stashed" || statusFilter === "standby") {
+        list = list.filter((s) => s.stashedAgents.length > 0);
+      }
       if (agentFilter) {
         list = list.filter(
-          (s) => s.activeAgents.includes(agentFilter) || s.standbyAgents.includes(agentFilter)
+          (s) => s.activeAgents.includes(agentFilter) || s.stashedAgents.includes(agentFilter)
         );
       }
       if (asJson) {
@@ -166,7 +176,7 @@ async function main(): Promise<void> {
         return;
       }
       console.log(
-        `${"SKILL".padEnd(30)} ${"ACTIVE".padEnd(18)} ${"STANDBY".padEnd(14)} ${"VIS".padEnd(11)} ${"OWNER".padEnd(15)} SOURCE`
+        `${"SKILL".padEnd(30)} ${"ACTIVE".padEnd(18)} ${"STASHED".padEnd(14)} ${"VIS".padEnd(11)} ${"OWNER".padEnd(15)} SOURCE`
       );
       console.log("-".repeat(110));
       for (const sk of list) {
@@ -176,22 +186,23 @@ async function main(): Promise<void> {
             ? "(local git)"
             : "-";
         console.log(
-          `${sk.name.padEnd(30)} ${(sk.activeAgents.join(",") || "-").padEnd(18)} ${(sk.standbyAgents.join(",") || "-").padEnd(14)} ${sk.visibility.padEnd(11)} ${sk.owner.padEnd(15)} ${src}`
+          `${sk.name.padEnd(30)} ${(sk.activeAgents.join(",") || "-").padEnd(18)} ${(sk.stashedAgents.join(",") || "-").padEnd(14)} ${sk.visibility.padEnd(11)} ${sk.owner.padEnd(15)} ${src}`
         );
       }
       console.log(`\nTotal shown: ${list.length}`);
       return;
     }
 
+    case "stash":
     case "disable": {
       if (rest.length === 0) {
-        console.error("Usage: skill-master disable <name...> [--agent claude,agents] [--dry-run]");
+        console.error("Usage: skill-master stash <name...> [--agent claude,agents] [--dry-run]");
         process.exitCode = 1;
         return;
       }
       const agents = parseAgentsFlag(flags.agent);
       for (const name of rest) {
-        const res = disableSkill(paths, name, agents, dryRun);
+        const res = stashSkill(paths, name, agents, dryRun);
         if (res.length === 0) {
           console.log(`[NONE] ${name} not found in active agent directories.`);
         } else {
@@ -201,21 +212,176 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "unstash":
+    case "pop":
     case "enable": {
       if (rest.length === 0) {
-        console.error("Usage: skill-master enable <name...> [--agent claude,agents] [--dry-run]");
+        console.error("Usage: skill-master unstash <name...> [--agent claude,agents] [--dry-run]");
         process.exitCode = 1;
         return;
       }
       const agents = parseAgentsFlag(flags.agent);
       for (const name of rest) {
-        const res = enableSkill(paths, name, agents, dryRun);
+        const res = unstashSkill(paths, name, agents, dryRun);
         if (res.length === 0) {
-          console.log(`[NONE] ${name} not found in standby drawer.`);
+          console.log(`[NONE] ${name} not found in stash vault.`);
         } else {
           for (const r of res) console.log(`[${r.action.toUpperCase()}] ${r.skill}: ${r.detail}`);
         }
       }
+      return;
+    }
+
+    case "discover": {
+      const report = scanWorkspace(paths);
+      const interactive = Boolean(flags.interactive);
+      const targets =
+        rest.length > 0
+          ? report.skills.filter((s) => rest.includes(s.name))
+          : report.skills.filter(needsSourceBinding);
+
+      if (targets.length === 0) {
+        if (rest.length > 0) {
+          console.error(`No matching skills found: ${rest.join(", ")}`);
+          process.exitCode = 1;
+        } else {
+          console.log("All external skills already have upstream GitHub sources bound.");
+        }
+        return;
+      }
+
+      if (!asJson) {
+        console.log(
+          `\nDiscovering candidate GitHub sources for ${targets.length} skill(s) (read-only)...`
+        );
+      }
+
+      const results = await discoverSkillsBatch(targets, { concurrency: 3 });
+
+      if (asJson) {
+        console.log(JSON.stringify(results, null, 2));
+        return;
+      }
+
+      const matchedCount = results.filter((r) => r.status === "matched").length;
+      const ambigCount = results.filter((r) => r.status === "ambiguous").length;
+      const noneCount = results.filter((r) => r.status === "not-found").length;
+
+      console.log(
+        `\n=== Source Discovery Summary (${results.length} checked) ===\n` +
+          `Matched (high confidence): ${matchedCount} | Ambiguous (pick manually): ${ambigCount} | Not found: ${noneCount}\n`
+      );
+
+      for (const r of results) {
+        const tag =
+          r.status === "matched"
+            ? "[MATCHED]  "
+            : r.status === "ambiguous"
+              ? "[AMBIGUOUS]"
+              : r.status === "skipped"
+                ? "[SKIPPED]  "
+                : "[NOT FOUND]";
+        console.log(`${tag} ${r.skill}`);
+        if (r.candidates.length === 0) {
+          console.log("  (no GitHub candidates found)");
+        } else {
+          r.candidates.slice(0, 3).forEach((c, idx) => {
+            const sub = c.subpathVerified
+              ? c.subpath
+                ? `/${c.subpath}`
+                : " (root)"
+              : " (subpath unverified)";
+            const sim =
+              typeof c.contentSimilarity === "number"
+                ? ` sim=${Math.round(c.contentSimilarity * 100)}%`
+                : "";
+            const inst =
+              typeof c.installs === "number" ? ` installs=${c.installs.toLocaleString("en-US")}` : "";
+            const star =
+              typeof c.stars === "number" && !c.installs ? ` stars=${c.stars}` : "";
+            console.log(
+              `  ${idx + 1}. ${c.repo}${sub} [${c.confidence}]${sim}${inst}${star} (${c.providers.join("+")})`
+            );
+          });
+          const best = r.recommended ?? r.candidates[0];
+          if (best && best.subpathVerified) {
+            const subFlag = best.subpath ? ` --subpath ${best.subpath}` : "";
+            console.log(`  -> sm bind ${r.skill} ${best.repo}${subFlag}`);
+          }
+        }
+        if (r.warnings.length > 0) {
+          console.log(`  ! ${r.warnings.join(" ; ")}`);
+        }
+      }
+
+      if (!interactive) {
+        console.log(
+          "\nRead-only mode: no bindings were written. Re-run with `sm discover -i` to review & confirm interactively, or run `sm bind`."
+        );
+        return;
+      }
+
+      // Interactive explicit confirmation flow (default = skip)
+      const actionable = results.filter((r) => r.candidates.length > 0);
+      if (actionable.length === 0) {
+        console.log("\nNo candidates available to bind.");
+        return;
+      }
+
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      let boundCount = 0;
+      try {
+        console.log("\n--- Interactive Confirmation (Press Enter to skip, nothing binds without your choice) ---");
+        for (const r of actionable) {
+          const topList = r.candidates.slice(0, 5);
+          console.log(`\nSkill: ${r.skill} (${r.status})`);
+          topList.forEach((c, idx) => {
+            const sub = c.subpathVerified
+              ? c.subpath
+                ? `/${c.subpath}`
+                : " (root)"
+              : " (unverified)";
+            const sim =
+              typeof c.contentSimilarity === "number"
+                ? ` · sim ${Math.round(c.contentSimilarity * 100)}%`
+                : "";
+            const inst =
+              typeof c.installs === "number" ? ` · ${c.installs.toLocaleString("en-US")} installs` : "";
+            console.log(`  [${idx + 1}] ${c.repo}${sub} (${c.confidence}${sim}${inst})`);
+          });
+          const answer = (
+            await rl.question(`Select [1-${topList.length}] to bind, [s]kip (default), or [q]uit: `)
+          )
+            .trim()
+            .toLowerCase();
+
+          if (answer === "q" || answer === "quit") break;
+          if (!answer || answer === "s" || answer === "skip") {
+            console.log(`  Skipped ${r.skill}.`);
+            continue;
+          }
+          const pick = Number.parseInt(answer, 10);
+          if (!Number.isInteger(pick) || pick < 1 || pick > topList.length) {
+            console.log(`  Invalid choice "${answer}", skipped ${r.skill}.`);
+            continue;
+          }
+          const chosen = topList[pick - 1];
+          const sk = report.skills.find((s) => s.name === r.skill);
+          const realDir = sk?.instances.find((i) => i.realPath)?.realPath;
+          const baseHash = realDir ? computeSkillContentHash(realDir) : undefined;
+          let subpath = chosen.subpath ?? "";
+          if (!chosen.subpathVerified) {
+            const det = await detectSkillSubpathInRepo(chosen.repo, r.skill);
+            if (det.matchedSubpath !== null) subpath = det.matchedSubpath;
+          }
+          bindUserSource(paths, r.skill, chosen.repo, subpath, undefined, baseHash);
+          boundCount++;
+          console.log(`  [BOUND] ${r.skill} -> ${chosen.repo}${subpath ? "/" + subpath : " (root)"}`);
+        }
+      } finally {
+        rl.close();
+      }
+      console.log(`\nDone. Confirmed and bound ${boundCount} skill(s).`);
       return;
     }
 
@@ -389,7 +555,7 @@ async function main(): Promise<void> {
       const { url } = await startWebServer(paths, port);
       printBanner();
       console.log(`  Workbench URL : ${url}`);
-      console.log(`  Standby Vault : ${paths.standbyDir}`);
+      console.log(`  Stash Vault   : ${paths.stashDir}`);
       console.log(`  Stop Server   : Press Ctrl+C (zero background daemon)\n`);
       if (!flags["no-open"] && process.platform === "win32") {
         exec(`start "" "${url}"`);

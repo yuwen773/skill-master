@@ -3,11 +3,12 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentId, UpdateChannel } from "../types.js";
+import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
 import { computeSkillContentHash } from "../core/hash.js";
 import type { RuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
 import { bindUserSource, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
-import { disableSkill, enableSkill } from "../core/standby.js";
+import { stashSkill, unstashSkill } from "../core/stash.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -77,20 +78,20 @@ export async function startWebServer(
         return;
       }
 
-      if (pathname === "/api/disable" && method === "POST") {
+      if ((pathname === "/api/stash" || pathname === "/api/disable") && method === "POST") {
         const body = await readJsonBody(req);
         const names = Array.isArray(body.names) ? (body.names as string[]) : [];
         const agents = Array.isArray(body.agents) ? (body.agents as AgentId[]) : undefined;
-        const results = names.flatMap((n) => disableSkill(paths, n, agents, false));
+        const results = names.flatMap((n) => stashSkill(paths, n, agents, false));
         sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
         return;
       }
 
-      if (pathname === "/api/enable" && method === "POST") {
+      if ((pathname === "/api/unstash" || pathname === "/api/enable") && method === "POST") {
         const body = await readJsonBody(req);
         const names = Array.isArray(body.names) ? (body.names as string[]) : [];
         const agents = Array.isArray(body.agents) ? (body.agents as AgentId[]) : undefined;
-        const results = names.flatMap((n) => enableSkill(paths, n, agents, false));
+        const results = names.flatMap((n) => unstashSkill(paths, n, agents, false));
         sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
         return;
       }
@@ -116,6 +117,78 @@ export async function startWebServer(
         }
         const detected = await detectSkillSubpathInRepo(parsed.repo, name);
         sendJson(res, 200, { ok: true, ...detected });
+        return;
+      }
+
+      if (pathname === "/api/discover" && method === "POST") {
+        const body = await readJsonBody(req);
+        const requestedNames = Array.isArray(body.names)
+          ? (body.names as string[]).map((x) => String(x).trim()).filter(Boolean)
+          : [];
+        const report = scanWorkspace(paths);
+        const targets =
+          requestedNames.length > 0
+            ? report.skills.filter((s) => requestedNames.includes(s.name))
+            : report.skills.filter(needsSourceBinding);
+        const results = await discoverSkillsBatch(targets, { concurrency: 3 });
+        sendJson(res, 200, { ok: true, results });
+        return;
+      }
+
+      if (pathname === "/api/bind-batch" && method === "POST") {
+        const body = await readJsonBody(req);
+        const rawItems = Array.isArray(body.items) ? body.items : [];
+        const report = scanWorkspace(paths);
+        const bound: Array<{ name: string; repo: string; subpath: string }> = [];
+        const failed: Array<{ name: string; error: string }> = [];
+
+        for (const item of rawItems) {
+          const rec = item as Record<string, unknown>;
+          const name = String(rec.name ?? "").trim();
+          const rawRepo = String(rec.repo ?? "").trim();
+          const branch = typeof rec.branch === "string" && rec.branch.trim() ? rec.branch.trim() : undefined;
+          if (!name || !rawRepo) {
+            failed.push({ name: name || "(unknown)", error: "缺少技能名或仓库地址" });
+            continue;
+          }
+          const parsed = parseGithubInput(rawRepo);
+          if (!parsed.repo) {
+            failed.push({ name, error: `无法识别 GitHub 仓库地址：${rawRepo}` });
+            continue;
+          }
+          let subpath = typeof rec.subpath === "string" ? rec.subpath.trim() : (parsed.subpath ?? "");
+          if (rec.subpath === undefined && !parsed.subpath) {
+            try {
+              const detected = await detectSkillSubpathInRepo(parsed.repo, name, branch);
+              if (detected.matchedSubpath !== null) {
+                subpath = detected.matchedSubpath;
+              } else {
+                failed.push({
+                  name,
+                  error:
+                    detected.reason === "ambiguous"
+                      ? `仓库 ${parsed.repo} 含多个技能，请单独选择子目录`
+                      : `未在 ${parsed.repo} 中检测到 SKILL.md`,
+                });
+                continue;
+              }
+            } catch (err) {
+              failed.push({
+                name,
+                error: err instanceof Error ? err.message : String(err),
+              });
+              continue;
+            }
+          }
+
+          const found = report.skills.find((s) => s.name === name);
+          const realDir = found?.instances.find((i) => i.realPath)?.realPath;
+          const baseHash = realDir ? computeSkillContentHash(realDir) : undefined;
+          const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash);
+          bound.push({ name, repo: binding.repo!, subpath: binding.subpath ?? "" });
+        }
+
+        sendJson(res, 200, { ok: true, bound, failed, report: scanWorkspace(paths) });
         return;
       }
 

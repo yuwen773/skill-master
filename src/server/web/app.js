@@ -35,11 +35,11 @@ const UPDATE_LABELS = {
 const VIEW_META = {
   skills: {
     title: "我的技能库",
-    desc: "像管理浏览器插件一样，把平时用不上的技能关闭开关即可停用（不删文件），让 AI 工具更清爽。",
+    desc: "像 git stash 一样，把暂时用不上的技能随手收进暂存柜（不删文件），让 AI 工具列表更清爽。",
   },
-  paused: {
-    title: "已停用 (Standby)",
-    desc: "这些技能已安全移出 AI 扫描目录（存于 ~/.skill-master/standby/），随时点「启用」即可恢复，并在新建对话后生效。",
+  stashed: {
+    title: "暂存柜 (Stash)",
+    desc: "这些技能已安全收进暂存柜（~/.skill-master/stash/），随时点「取出启用」即可原样恢复到各 Agent 目录。",
   },
   updates: {
     title: "检查更新",
@@ -116,6 +116,10 @@ async function loadScan() {
   }
 }
 
+function needsBinding(sk) {
+  return !sk.source?.repo && sk.owner !== "local-dev-repo" && sk.owner !== "app-bundled";
+}
+
 function getUpdateFor(name) {
   return state.updates.find((u) => u.name === name);
 }
@@ -139,14 +143,30 @@ function renderSidebarAndKpis() {
 
   $("#kpi-active").textContent = String(s.activeUnique);
   $("#kpi-active-sub").textContent = `AI 自动用 ${s.autoDiscoverable} 个 · 手动 / 命令 ${s.slashOnly} 个`;
-  const pausedAnyCount = state.report.skills.filter((sk) => sk.standbyAgents.length > 0).length;
-  $("#kpi-paused").textContent = String(pausedAnyCount);
-  const pausedNav = $("#nav-count-paused");
-  pausedNav.textContent = String(pausedAnyCount);
-  pausedNav.hidden = pausedAnyCount === 0;
-  const standbyChip = document.querySelector('#status-filters .seg-btn[data-filter="standby"]');
-  if (standbyChip) {
-    standbyChip.textContent = pausedAnyCount > 0 ? `已停用 (${pausedAnyCount})` : "已停用 (Standby)";
+  const stashedAnyCount = state.report.skills.filter((sk) => sk.stashedAgents.length > 0).length;
+  $("#kpi-stashed").textContent = String(stashedAnyCount);
+  const stashedNav = $("#nav-count-stashed");
+  stashedNav.textContent = String(stashedAnyCount);
+  stashedNav.hidden = stashedAnyCount === 0;
+  const stashChip = document.querySelector('#status-filters .seg-btn[data-filter="stashed"]');
+  if (stashChip) {
+    stashChip.textContent = stashedAnyCount > 0 ? `已暂存 (${stashedAnyCount})` : "已暂存 (Stash)";
+  }
+
+  const unboundCount = state.report.skills.filter(needsBinding).length;
+  const untrackedChip = document.querySelector('#status-filters .seg-btn[data-filter="untracked"]');
+  if (untrackedChip) {
+    untrackedChip.textContent = unboundCount > 0 ? `未关联 (${unboundCount})` : "未关联源";
+  }
+  const batchDiscBtn = $("#btn-discover-batch");
+  if (batchDiscBtn) {
+    batchDiscBtn.hidden = unboundCount === 0;
+    batchDiscBtn.textContent = `批量查找未关联 (${unboundCount})`;
+  }
+  const batchDiscBtn2 = $("#btn-discover-batch-2");
+  if (batchDiscBtn2) {
+    batchDiscBtn2.hidden = unboundCount === 0;
+    batchDiscBtn2.textContent = `批量查找未关联 (${unboundCount})`;
   }
 
   const availCount = state.updates.filter((u) => u.status === "update-available").length;
@@ -187,20 +207,20 @@ function getFilteredSkills() {
   const q = state.search.trim().toLowerCase();
   const list = state.report.skills.filter((sk) => {
     if (state.agent !== "all") {
-      if (!sk.activeAgents.includes(state.agent) && !sk.standbyAgents.includes(state.agent)) {
+      if (!sk.activeAgents.includes(state.agent) && !sk.stashedAgents.includes(state.agent)) {
         return false;
       }
     }
     const isActiveInScope =
       state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent);
-    const isPausedInScope =
-      state.agent === "all" ? sk.standbyAgents.length > 0 : sk.standbyAgents.includes(state.agent);
+    const isStashedInScope =
+      state.agent === "all" ? sk.stashedAgents.length > 0 : sk.stashedAgents.includes(state.agent);
 
     if (state.filter === "active" && !isActiveInScope) return false;
-    if (state.filter === "standby" && !isPausedInScope) return false;
+    if (state.filter === "stashed" && !isStashedInScope) return false;
     if (state.filter === "auto" && (sk.visibility !== "auto" || !isActiveInScope)) return false;
     if (state.filter === "slash-only" && sk.visibility !== "slash-only") return false;
-    if (state.filter === "untracked" && sk.owner !== "untracked") return false;
+    if (state.filter === "untracked" && !needsBinding(sk)) return false;
 
     if (q) {
       const hay = `${sk.name} ${sk.description} ${OWNER_LABELS[sk.owner] ?? ""} ${sk.source.repo ?? ""}`.toLowerCase();
@@ -211,8 +231,8 @@ function getFilteredSkills() {
 
   if (state.sort === "active-first") {
     list.sort((a, b) => (b.activeAgents.length > 0 ? 1 : 0) - (a.activeAgents.length > 0 ? 1 : 0) || a.name.localeCompare(b.name));
-  } else if (state.sort === "paused-first") {
-    list.sort((a, b) => (b.standbyAgents.length > 0 ? 1 : 0) - (a.standbyAgents.length > 0 ? 1 : 0) || a.name.localeCompare(b.name));
+  } else if (state.sort === "stashed-first") {
+    list.sort((a, b) => (b.stashedAgents.length > 0 ? 1 : 0) - (a.stashedAgents.length > 0 ? 1 : 0) || a.name.localeCompare(b.name));
   } else {
     list.sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -264,14 +284,14 @@ function renderSingleSkillRow(sk) {
 
   const toolPills = [
     ...sk.activeAgents.map((a) => `<span class="pill tool-on">${esc(AGENT_LABELS[a] ?? a)}</span>`),
-    ...sk.standbyAgents.map((a) => `<span class="pill tool-off" title="已停用">${esc(AGENT_LABELS[a] ?? a)}</span>`),
+    ...sk.stashedAgents.map((a) => `<span class="pill tool-off" title="已暂存 (Stash)">${esc(AGENT_LABELS[a] ?? a)}</span>`),
   ].join("");
 
   const ownerText = OWNER_LABELS[sk.owner] ?? sk.owner;
   const sourceMeta = sk.source.repo
     ? `<span>${esc(ownerText)} · ${esc(sk.source.repo)}</span>`
-    : sk.owner === "untracked"
-      ? `<span>未关联更新源</span> <button class="btn-link" data-bind="${esc(sk.name)}" data-repo="" data-subpath="">关联 GitHub</button>`
+    : needsBinding(sk)
+      ? `<span>未关联更新源</span> <button class="btn-link" data-discover-one="${esc(sk.name)}">自动查找关联</button>`
       : `<span>${esc(ownerText)}</span>`;
 
   return `
@@ -291,9 +311,9 @@ function renderSingleSkillRow(sk) {
         <div class="meta-source">${sourceMeta}</div>
       </div>
       <div class="skill-actions">
-        ${!isOn ? `<button type="button" class="btn btn-ok btn-sm" data-toggle-skill="${esc(sk.name)}" data-currently-on="false">启用</button>` : ""}
-        <label class="switch-wrap" title="${isOn ? "点击停用（不删文件，Agent 同步可能有几秒延迟）" : "点击重新启用"}">
-          <span class="switch-state ${isOn ? "on" : ""}">${isOn ? "已启用" : "已停用"}</span>
+        ${!isOn ? `<button type="button" class="btn btn-ok btn-sm" data-toggle-skill="${esc(sk.name)}" data-currently-on="false">取出启用</button>` : ""}
+        <label class="switch-wrap" title="${isOn ? "点击收进 Stash 暂存柜（不删文件，Agent 同步可能有几秒延迟）" : "点击从暂存柜取出并启用"}">
+          <span class="switch-state ${isOn ? "on" : ""}">${isOn ? "已启用" : "已暂存"}</span>
           <button type="button" class="switch" role="switch" aria-checked="${isOn}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}"></button>
         </label>
       </div>
@@ -305,9 +325,9 @@ function renderSkillsList() {
   const rows = getFilteredSkills();
   const container = $("#skills-list");
   $("#list-meta").textContent = `当前显示 ${rows.length} 个技能 · 点击技能名称可看说明与单工具开关`;
-  const allPausedNames = state.report.skills.filter((s) => s.standbyAgents.length > 0).map((s) => s.name);
-  const restoreAllBtn = $("#btn-restore-all-paused");
-  restoreAllBtn.hidden = !(state.filter === "standby" && allPausedNames.length > 0);
+  const allStashedNames = state.report.skills.filter((s) => s.stashedAgents.length > 0).map((s) => s.name);
+  const restoreAllBtn = $("#btn-restore-all-stashed");
+  restoreAllBtn.hidden = !(state.filter === "stashed" && allStashedNames.length > 0);
 
   if (rows.length === 0) {
     container.innerHTML = `<div class="empty-state">没有找到符合条件的技能，试试清空搜索词或切换上方筛选标签。</div>`;
@@ -372,8 +392,8 @@ function renderSkillsList() {
               </div>
             </div>
             <div class="suite-head-right" onclick="event.stopPropagation()">
-              ${onCount > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-suite-disable='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">停用整套</button>` : ""}
-              ${offCount > 0 ? `<button type="button" class="btn btn-ok btn-sm" data-suite-enable='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">启用整套</button>` : ""}
+              ${onCount > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-suite-stash='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">暂存整套</button>` : ""}
+              ${offCount > 0 ? `<button type="button" class="btn btn-ok btn-sm" data-suite-unstash='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">取出整套</button>` : ""}
             </div>
           </div>
           <div class="suite-body" ${expanded ? "" : "hidden"}>
@@ -448,7 +468,10 @@ function renderSingleUpdateCard(u) {
   } else if (u.status === "local-modified") {
     actionBtn = `<button class="btn btn-warn btn-sm" data-force-update="${esc(u.name)}">先备份再覆盖升级</button>`;
   } else if (u.status === "untracked") {
-    actionBtn = `<button class="btn btn-secondary btn-sm" data-bind="${esc(u.name)}" data-repo="" data-subpath="">关联 GitHub</button>`;
+    actionBtn = `
+      <button class="btn btn-primary btn-sm" data-discover-one="${esc(u.name)}">自动查找关联</button>
+      <button class="btn-link" data-bind="${esc(u.name)}" data-repo="" data-subpath="">手动填写</button>
+    `;
   }
 
   const channelBtn =
@@ -697,7 +720,7 @@ async function openDrawer(skillName) {
               <div class="agent-switch-path">${esc(inst.isLink ? "快捷链接 → " + (inst.linkTarget ?? "") : inst.path)}</div>
             </div>
             <label class="switch-wrap">
-              <span class="switch-state ${isOn ? "on" : ""}">${isOn ? "已启用" : "已停用"}</span>
+              <span class="switch-state ${isOn ? "on" : ""}">${isOn ? "已启用" : "已暂存"}</span>
               <button type="button" class="switch" role="switch" aria-checked="${isOn}" data-toggle-agent="${esc(agent)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}"></button>
             </label>
           </div>
@@ -718,8 +741,11 @@ async function openDrawer(skillName) {
       $("#drawer-source").innerHTML = `<div><strong>${esc(OWNER_LABELS[sk.owner])}</strong><br/><span style="color:var(--muted)">由本机仓库或对应软件自行维护</span></div>`;
     } else {
       $("#drawer-source").innerHTML = `
-        <div><strong>暂未关联上游仓库</strong><br/><span style="color:var(--muted)">绑定 GitHub 后可一键查新版并安全升级</span></div>
-        <button class="btn btn-primary btn-sm" data-bind="${esc(sk.name)}" data-repo="" data-subpath="">关联 GitHub</button>
+        <div><strong>暂未关联上游仓库</strong><br/><span style="color:var(--muted)">查找或绑定 GitHub 后可一键查新版并安全升级</span></div>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          <button class="btn btn-primary btn-sm" data-discover-one="${esc(sk.name)}">自动查找关联</button>
+          <button class="btn btn-secondary btn-sm" data-bind="${esc(sk.name)}" data-repo="" data-subpath="">手动填写</button>
+        </div>
       `;
     }
 
@@ -799,8 +825,8 @@ function confirmAction({ title, desc, items = [], changelog = "", note = "", dan
 }
 
 async function toggleSkills(action, names, agents = undefined) {
-  const endpoint = action === "disable" ? "/api/disable" : "/api/enable";
-  const reverseAction = action === "disable" ? "enable" : "disable";
+  const endpoint = action === "stash" ? "/api/stash" : "/api/unstash";
+  const reverseAction = action === "stash" ? "unstash" : "stash";
   try {
     const data = await api(endpoint, {
       method: "POST",
@@ -812,7 +838,7 @@ async function toggleSkills(action, names, agents = undefined) {
     renderAll();
     if (state.drawerSkill) openDrawer(state.drawerSkill);
     $("#reload-banner").hidden = false;
-    const verb = action === "disable" ? "已停用" : "已启用";
+    const verb = action === "stash" ? "已暂存 (Stash)" : "已取出启用";
     const label = names.length === 1 ? `「${names[0]}」` : `${names.length} 个技能`;
     showToast(`${verb} ${label}（Agent 同步可能有几秒延迟）`, () => toggleSkills(reverseAction, names, agents));
   } catch (err) {
@@ -863,20 +889,20 @@ async function runApplyUpdates(names, force = false) {
 function switchView(viewName) {
   state.view = viewName;
   document.querySelectorAll(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.view === viewName));
-  const showSkillsPanel = viewName === "skills" || viewName === "paused";
+  const showSkillsPanel = viewName === "skills" || viewName === "stashed";
   $("#view-skills").hidden = !showSkillsPanel;
   $("#view-updates").hidden = viewName !== "updates";
   $("#view-doctor").hidden = viewName !== "doctor";
   $("#page-title").textContent = VIEW_META[viewName].title;
   $("#page-desc").textContent = VIEW_META[viewName].desc;
 
-  if (viewName === "paused") {
-    state.filter = "standby";
+  if (viewName === "stashed") {
+    state.filter = "stashed";
     document.querySelectorAll("#status-filters .seg-btn").forEach((b) =>
-      b.classList.toggle("active", b.dataset.filter === "standby")
+      b.classList.toggle("active", b.dataset.filter === "stashed")
     );
     renderSkillsList();
-  } else if (viewName === "skills" && state.filter === "standby") {
+  } else if (viewName === "skills" && state.filter === "stashed") {
     state.filter = "all";
     document.querySelectorAll("#status-filters .seg-btn").forEach((b) =>
       b.classList.toggle("active", b.dataset.filter === "all")
@@ -888,15 +914,328 @@ function switchView(viewName) {
 const bindState = {
   detectedSubpath: null,
   manualEdited: false,
+  discoveredCandidates: [],
+  pickedRepo: null,
+};
+
+const batchDiscoverState = {
+  results: [],
+  selections: new Map(), // skillName -> { checked: boolean, candidateIndex: number }
 };
 
 function resetBindDetectUI() {
   bindState.detectedSubpath = null;
   bindState.manualEdited = false;
+  bindState.discoveredCandidates = [];
+  bindState.pickedRepo = null;
   $("#bind-detect-status").hidden = true;
   $("#bind-candidates").hidden = true;
   $("#bind-candidates").innerHTML = "";
+  $("#bind-discover-box").hidden = true;
+  $("#bind-discover-list").innerHTML = "";
   $("#bind-advanced").open = false;
+}
+
+function confidenceBadgeHtml(conf) {
+  if (conf === "high") return `<span class="pill tool-on">高置信</span>`;
+  if (conf === "medium") return `<span class="pill warn">待核对</span>`;
+  return `<span class="pill">低置信</span>`;
+}
+
+function formatCandidateOptionLabel(c) {
+  const sub = c.subpathVerified
+    ? c.subpath
+      ? `/${c.subpath}`
+      : " (根目录)"
+    : " (待确认目录)";
+  const parts = [`${c.repo}${sub}`];
+  if (typeof c.contentSimilarity === "number") parts.push(`相似度 ${Math.round(c.contentSimilarity * 100)}%`);
+  if (typeof c.installs === "number") parts.push(`${c.installs.toLocaleString("en-US")} 安装`);
+  else if (typeof c.stars === "number") parts.push(`★ ${c.stars}`);
+  return parts.join(" · ");
+}
+
+function renderSingleDiscoverCandidates(result) {
+  const box = $("#bind-discover-box");
+  const statusEl = $("#bind-discover-status");
+  const listEl = $("#bind-discover-list");
+  box.hidden = false;
+
+  const cands = result?.candidates ?? [];
+  bindState.discoveredCandidates = cands;
+
+  if (cands.length === 0) {
+    statusEl.className = "detect-status warn";
+    statusEl.textContent = "未在 skills.sh / SkillHub / GitHub 中找到明显匹配的公开仓库，请在下方手动输入地址。";
+    listEl.innerHTML = "";
+    return;
+  }
+
+  if (result.status === "matched" && result.recommended) {
+    statusEl.className = "detect-status ok";
+    statusEl.textContent = `找到高置信候选源（纯只读推荐）：点击「选定此源」填入下方后，需点击「确认关联」才会保存。`;
+  } else {
+    statusEl.className = "detect-status warn";
+    statusEl.textContent = `找到 ${cands.length} 个候选仓库（存在同名冲突或待核对），请点开链接核实后选定，再点「确认关联」：`;
+  }
+
+  listEl.innerHTML = cands
+    .map((c, idx) => {
+      const picked = bindState.pickedRepo === `${c.repo}|${c.subpath ?? ""}` ? "picked" : "";
+      const subBadge = c.subpathVerified
+        ? `<span class="pill">${esc(c.subpath ? c.subpath : "根目录")}</span>`
+        : `<span class="pill warn">子目录待确认</span>`;
+      const simBadge =
+        typeof c.contentSimilarity === "number"
+          ? `<span class="pill">内容相似度 ${Math.round(c.contentSimilarity * 100)}%</span>`
+          : "";
+      const popBadge =
+        typeof c.installs === "number"
+          ? `<span class="pill">${c.installs.toLocaleString("en-US")} 安装</span>`
+          : typeof c.stars === "number"
+            ? `<span class="pill">★ ${c.stars}</span>`
+            : "";
+      const desc = c.descriptionZh || c.remoteDescription || "";
+      const reasons = (c.reasons || []).slice(0, 3).join(" · ");
+      return `
+        <div class="discover-cand-card ${picked}">
+          <div class="discover-cand-main">
+            <div class="discover-cand-head">
+              <a href="${esc(c.url)}" target="_blank" rel="noreferrer">${esc(c.repo)} ↗</a>
+              ${confidenceBadgeHtml(c.confidence)}
+              ${subBadge}
+              ${simBadge}
+              ${popBadge}
+            </div>
+            ${reasons ? `<div class="discover-cand-meta">${esc(reasons)}</div>` : ""}
+            ${desc ? `<div class="discover-cand-desc">${esc(desc)}</div>` : ""}
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-pick-discovered="${idx}">选定此源</button>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function runSingleDiscover(name) {
+  const btn = $("#bind-discover-btn");
+  const box = $("#bind-discover-box");
+  const statusEl = $("#bind-discover-status");
+  const listEl = $("#bind-discover-list");
+  btn.disabled = true;
+  btn.textContent = "查找中...";
+  box.hidden = false;
+  statusEl.className = "detect-status";
+  statusEl.textContent = `正在多源查找「${name}」（本地线索 → skills.sh → SkillHub → GitHub，纯只读）...`;
+  listEl.innerHTML = "";
+  try {
+    const data = await api("/api/discover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ names: [name] }),
+    });
+    const result = (data.results || [])[0];
+    renderSingleDiscoverCandidates(result);
+    // Pre-fill recommended candidate into form fields for convenience, still requiring explicit "确认关联" click
+    if (result?.status === "matched" && result.recommended) {
+      applyDiscoveredCandidateToForm(result.recommended, false);
+    }
+  } catch (err) {
+    statusEl.className = "detect-status danger";
+    statusEl.textContent = `自动查找失败：${err.message}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "自动查找候选源";
+  }
+}
+
+function applyDiscoveredCandidateToForm(cand, showStatus = true) {
+  $("#bind-repo").value = cand.repo;
+  bindState.pickedRepo = `${cand.repo}|${cand.subpath ?? ""}`;
+  if (cand.subpathVerified && cand.subpath !== undefined) {
+    $("#bind-subpath").value = cand.subpath;
+    bindState.detectedSubpath = cand.subpath;
+    bindState.manualEdited = true;
+    if (showStatus) {
+      const where = cand.subpath ? `${cand.subpath}/SKILL.md` : "仓库根目录 (SKILL.md)";
+      showDetectStatus(`已选定候选源：${cand.repo} → ${where}。核对无误后请点击下方「确认关联」。`, "ok");
+    }
+  } else {
+    $("#bind-subpath").value = "";
+    bindState.detectedSubpath = null;
+    bindState.manualEdited = false;
+    if (showStatus) {
+      showDetectStatus(`已填入 ${cand.repo}，可点「识别子目录」或直接点「确认关联」进行扫描验证。`, "warn");
+    }
+  }
+  renderSingleDiscoverCandidates({
+    status: cand.confidence === "high" ? "matched" : "ambiguous",
+    recommended: cand.confidence === "high" ? cand : undefined,
+    candidates: bindState.discoveredCandidates,
+  });
+}
+
+function updateBatchDiscoverFooter() {
+  let count = 0;
+  for (const sel of batchDiscoverState.selections.values()) {
+    if (sel.checked) count++;
+  }
+  $("#discover-selected-hint").textContent = `已勾选 ${count} 项待关联（仅勾选项目会被保存）`;
+  const btn = $("#discover-confirm-btn");
+  btn.disabled = count === 0;
+  btn.textContent = `确认关联已选 (${count})`;
+}
+
+function renderBatchDiscoverResults() {
+  const results = batchDiscoverState.results;
+  const summaryEl = $("#discover-summary");
+  const container = $("#discover-results");
+
+  const matched = results.filter((r) => r.status === "matched");
+  const ambiguous = results.filter((r) => r.status === "ambiguous");
+  const notFound = results.filter((r) => r.status === "not-found");
+
+  summaryEl.hidden = false;
+  summaryEl.innerHTML = `
+    <span class="pill tool-on">高置信推荐 ${matched.length} 个（已预选）</span>
+    <span class="pill warn">多源待核对 ${ambiguous.length} 个（默认未选）</span>
+    <span class="pill">未找到 ${notFound.length} 个</span>
+  `;
+
+  const renderGroup = (title, items) => {
+    if (items.length === 0) return "";
+    const rowsHtml = items
+      .map((r) => {
+        const sel = batchDiscoverState.selections.get(r.skill) ?? { checked: false, candidateIndex: 0 };
+        const hasCands = r.candidates && r.candidates.length > 0;
+        const activeCand = hasCands ? r.candidates[sel.candidateIndex] ?? r.candidates[0] : null;
+        const checkedAttr = sel.checked ? "checked" : "";
+        const disabledAttr = hasCands ? "" : "disabled";
+        const optionsHtml = hasCands
+          ? r.candidates
+              .map(
+                (c, i) =>
+                  `<option value="${i}" ${i === sel.candidateIndex ? "selected" : ""}>${esc(formatCandidateOptionLabel(c))}</option>`
+              )
+              .join("")
+          : "";
+        const signals = activeCand ? (activeCand.reasons || []).slice(0, 3).join(" · ") : "未在公开索引中找到匹配项";
+        const ghLink = activeCand
+          ? `<a href="${esc(activeCand.url)}" target="_blank" rel="noreferrer" class="btn-link" style="font-size:12px">打开 GitHub ↗</a>`
+          : `<button type="button" class="btn-link" data-manual-bind-from-batch="${esc(r.skill)}">手动填写</button>`;
+
+        return `
+          <div class="discover-row ${sel.checked ? "is-checked" : ""}">
+            <input type="checkbox" class="discover-row-check" data-disc-skill="${esc(r.skill)}" ${checkedAttr} ${disabledAttr} />
+            <div style="min-width:0">
+              <div class="discover-row-head">
+                <span class="discover-skill-name">${esc(r.skill)}</span>
+                ${activeCand ? confidenceBadgeHtml(activeCand.confidence) : `<span class="pill">未命中</span>`}
+                ${r.status === "ambiguous" ? `<span class="pill warn">请核对作者</span>` : ""}
+              </div>
+              ${hasCands ? `<select class="discover-select" data-disc-select="${esc(r.skill)}">${optionsHtml}</select>` : ""}
+              <div class="discover-row-signals">${esc(signals)}</div>
+            </div>
+            <div style="flex-shrink:0;padding-top:2px">${ghLink}</div>
+          </div>
+        `;
+      })
+      .join("");
+    return `<div class="discover-group-title">${esc(title)}</div>${rowsHtml}`;
+  };
+
+  container.innerHTML =
+    renderGroup("高置信推荐（已默认勾选，请快速核对后确认）", matched) +
+    renderGroup("存在多源歧义或待核对（默认不勾选，请选择正确仓库并勾选）", ambiguous) +
+    renderGroup("未找到公开仓库（建议保持本地或点右侧手动填写）", notFound);
+
+  if (results.length === 0) {
+    container.innerHTML = `<div class="empty-state">太棒了，当前所有外部技能都已经关联了上游 GitHub 仓库！</div>`;
+  }
+  updateBatchDiscoverFooter();
+}
+
+async function openBatchDiscoverModal() {
+  const dlg = $("#discover-dialog");
+  const unbound = state.report.skills.filter(needsBinding);
+  if (unbound.length === 0) {
+    showToast("当前没有待关联的外部技能");
+    return;
+  }
+  batchDiscoverState.results = [];
+  batchDiscoverState.selections.clear();
+  $("#discover-summary").hidden = true;
+  $("#discover-results").innerHTML = "";
+  $("#discover-loading").hidden = false;
+  $("#discover-loading-title").textContent = `正在为 ${unbound.length} 个未关联技能多源查找候选仓库...`;
+  updateBatchDiscoverFooter();
+  dlg.showModal();
+
+  try {
+    const data = await api("/api/discover", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ names: unbound.map((s) => s.name) }),
+    });
+    batchDiscoverState.results = data.results || [];
+    for (const r of batchDiscoverState.results) {
+      const recIdx =
+        r.recommended && r.candidates
+          ? Math.max(0, r.candidates.findIndex((c) => c.repo === r.recommended.repo))
+          : 0;
+      batchDiscoverState.selections.set(r.skill, {
+        // Only pre-check high-confidence unambiguous matches; ambiguous ones stay unchecked!
+        checked: r.status === "matched" && Boolean(r.recommended),
+        candidateIndex: recIdx,
+      });
+    }
+    $("#discover-loading").hidden = true;
+    renderBatchDiscoverResults();
+  } catch (err) {
+    $("#discover-loading").hidden = true;
+    $("#discover-results").innerHTML = `<div class="empty-state">查找失败：${esc(err.message)}</div>`;
+  }
+}
+
+async function confirmBatchDiscoverBind() {
+  const items = [];
+  for (const r of batchDiscoverState.results) {
+    const sel = batchDiscoverState.selections.get(r.skill);
+    if (!sel?.checked) continue;
+    const cand = r.candidates?.[sel.candidateIndex];
+    if (!cand) continue;
+    items.push({
+      name: r.skill,
+      repo: cand.repo,
+      subpath: cand.subpathVerified ? (cand.subpath ?? "") : undefined,
+    });
+  }
+  if (items.length === 0) return;
+
+  const btn = $("#discover-confirm-btn");
+  btn.disabled = true;
+  btn.textContent = "正在写入关联...";
+  try {
+    const data = await api("/api/bind-batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
+    });
+    state.report = data.report;
+    $("#discover-dialog").close();
+    renderAll();
+    if (state.drawerSkill) openDrawer(state.drawerSkill);
+    const okN = (data.bound || []).length;
+    const failN = (data.failed || []).length;
+    showToast(
+      failN > 0
+        ? `已确认关联 ${okN} 个技能，${failN} 个需要手动指定子目录`
+        : `已确认关联 ${okN} 个技能（可随时修改或解绑）`
+    );
+  } catch (err) {
+    showToast(`批量关联失败：${err.message}`);
+    updateBatchDiscoverFooter();
+  }
 }
 
 function showDetectStatus(msg, cls = "") {
@@ -922,7 +1261,7 @@ function renderBindCandidates(candidates) {
     .join("");
 }
 
-function openBindModal(name, repo, subpath) {
+function openBindModal(name, repo, subpath, autoDiscover = false) {
   resetBindDetectUI();
   $("#bind-skill-name").textContent = name;
   $("#bind-repo").value = repo || "";
@@ -933,6 +1272,9 @@ function openBindModal(name, repo, subpath) {
     $("#bind-advanced").open = true;
   }
   $("#bind-dialog").showModal();
+  if (autoDiscover) {
+    runSingleDiscover(name);
+  }
 }
 
 async function runBindDetect() {
@@ -972,7 +1314,7 @@ async function runBindDetect() {
     showDetectStatus(`识别失败：${err.message}`, "danger");
   } finally {
     btn.disabled = false;
-    btn.textContent = "自动识别";
+    btn.textContent = "识别子目录";
   }
 }
 
@@ -981,20 +1323,20 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => switchView(btn.dataset.view));
 });
 $("#reload-banner-close").addEventListener("click", () => { $("#reload-banner").hidden = true; });
-$("#card-goto-paused").addEventListener("click", () => switchView("paused"));
+$("#card-goto-stashed").addEventListener("click", () => switchView("stashed"));
 $("#card-goto-updates").addEventListener("click", () => switchView("updates"));
 $("#card-goto-doctor").addEventListener("click", () => switchView("doctor"));
-$("#btn-restore-all-paused").addEventListener("click", async () => {
-  const names = state.report.skills.filter((s) => s.standbyAgents.length > 0).map((s) => s.name);
+$("#btn-restore-all-stashed").addEventListener("click", async () => {
+  const names = state.report.skills.filter((s) => s.stashedAgents.length > 0).map((s) => s.name);
   if (names.length === 0) return;
   const ok = await confirmAction({
-    title: `确认一键启用全部 ${names.length} 个已停用技能？`,
+    title: `确认一键取出全部 ${names.length} 个已暂存技能？`,
     desc: "它们将原样恢复到各自的 Agent 技能目录中（Junction 链接自动重建）。",
     items: names,
     note: "提示：磁盘操作立即完成，Agent 后台监听与缓存同步可能有数秒延迟（通常下一轮自动生效；若未刷新可新建对话）。",
-    okText: "确认启用",
+    okText: "确认取出启用",
   });
-  if (ok) toggleSkills("enable", names);
+  if (ok) toggleSkills("unstash", names);
 });
 
 document.querySelectorAll(".agent-nav").forEach((btn) => {
@@ -1058,14 +1400,21 @@ document.addEventListener("click", (e) => {
       : state.agent !== "all"
         ? [state.agent]
         : undefined;
-    toggleSkills(isOn ? "disable" : "enable", [skillName], specificAgent);
+    toggleSkills(isOn ? "stash" : "unstash", [skillName], specificAgent);
+    return;
+  }
+
+  const discOne = e.target.closest("[data-discover-one]");
+  if (discOne) {
+    e.stopPropagation();
+    openBindModal(discOne.dataset.discoverOne, "", "", true);
     return;
   }
 
   const bind = e.target.closest("[data-bind]");
   if (bind) {
     e.stopPropagation();
-    openBindModal(bind.dataset.bind, bind.dataset.repo, bind.dataset.subpath);
+    openBindModal(bind.dataset.bind, bind.dataset.repo, bind.dataset.subpath, false);
     return;
   }
 
@@ -1118,33 +1467,33 @@ document.addEventListener("click", (e) => {
     return;
   }
 
-  const suiteDis = e.target.closest("[data-suite-disable]");
-  if (suiteDis) {
-    const names = JSON.parse(suiteDis.dataset.suiteDisable);
-    const label = suiteDis.dataset.suiteLabel;
+  const suiteStash = e.target.closest("[data-suite-stash]");
+  if (suiteStash) {
+    const names = JSON.parse(suiteStash.dataset.suiteStash);
+    const label = suiteStash.dataset.suiteLabel;
     const agents = state.agent !== "all" ? [state.agent] : undefined;
     confirmAction({
-      title: `确认停用整个套件「${label}」（共 ${names.length} 个技能）？`,
-      desc: "套件内所有技能都会安全移入 Standby 暂存区（不删文件），随时可在「已停用」页一键启用。",
+      title: `确认暂存整个套件「${label}」（共 ${names.length} 个技能）？`,
+      desc: "套件内所有技能都会安全收进 Stash 暂存柜（不删文件），随时可在「暂存柜」页一键取出。",
       items: names,
       note: "提示：磁盘操作立即完成，Agent 后台监听与缓存同步可能有数秒延迟。",
-      okText: "确认停用整套",
-    }).then((ok) => { if (ok) toggleSkills("disable", names, agents); });
+      okText: "确认暂存整套",
+    }).then((ok) => { if (ok) toggleSkills("stash", names, agents); });
     return;
   }
 
-  const suiteEn = e.target.closest("[data-suite-enable]");
-  if (suiteEn) {
-    const names = JSON.parse(suiteEn.dataset.suiteEnable);
-    const label = suiteEn.dataset.suiteLabel;
+  const suiteUnstash = e.target.closest("[data-suite-unstash]");
+  if (suiteUnstash) {
+    const names = JSON.parse(suiteUnstash.dataset.suiteUnstash);
+    const label = suiteUnstash.dataset.suiteLabel;
     const agents = state.agent !== "all" ? [state.agent] : undefined;
     confirmAction({
-      title: `确认启用整个套件「${label}」（共 ${names.length} 个技能）？`,
-      desc: "套件内所有已停用技能将原样恢复到各自的 Agent 目录。",
+      title: `确认取出整个套件「${label}」（共 ${names.length} 个技能）？`,
+      desc: "套件内所有已暂存技能将原样恢复到各自的 Agent 目录。",
       items: names,
       note: "提示：磁盘操作立即完成，Agent 后台监听与缓存同步可能有数秒延迟。",
-      okText: "确认启用整套",
-    }).then((ok) => { if (ok) toggleSkills("enable", names, agents); });
+      okText: "确认取出整套",
+    }).then((ok) => { if (ok) toggleSkills("unstash", names, agents); });
     return;
   }
 
@@ -1228,31 +1577,31 @@ document.addEventListener("click", (e) => {
   }
 });
 
-$("#btn-batch-disable").addEventListener("click", async () => {
+$("#btn-batch-stash").addEventListener("click", async () => {
   const names = Array.from(state.selected);
   if (names.length === 0) return;
   const agents = state.agent !== "all" ? [state.agent] : undefined;
   const ok = await confirmAction({
-    title: `确认批量停用这 ${names.length} 个技能？`,
-    desc: "停用不会删除文件，目录将安全移入 ~/.skill-master/standby/（快捷链接仅摘除不碰源仓库），随时可在「已停用」页恢复。",
+    title: `确认批量暂存这 ${names.length} 个技能？`,
+    desc: "暂存不会删除文件，目录将安全收进 ~/.skill-master/stash/（快捷链接仅摘除不碰源仓库），随时可在「暂存柜」页取出。",
     items: names,
     note: "提示：磁盘操作立即完成，Agent 后台监听与缓存同步可能有数秒延迟（通常下一轮自动生效；若未刷新可新建对话）。",
-    okText: "确认停用",
+    okText: "确认暂存 (Stash)",
   });
-  if (ok) toggleSkills("disable", names, agents);
+  if (ok) toggleSkills("stash", names, agents);
 });
-$("#btn-batch-enable").addEventListener("click", async () => {
+$("#btn-batch-unstash").addEventListener("click", async () => {
   const names = Array.from(state.selected);
   if (names.length === 0) return;
   const agents = state.agent !== "all" ? [state.agent] : undefined;
   const ok = await confirmAction({
-    title: `确认批量启用这 ${names.length} 个技能？`,
+    title: `确认批量取出并启用这 ${names.length} 个技能？`,
     desc: "所选技能将原样恢复到各自的 Agent 技能目录。",
     items: names,
     note: "提示：磁盘操作立即完成，Agent 后台监听与缓存同步可能有数秒延迟（通常下一轮自动生效；若未刷新可新建对话）。",
-    okText: "确认启用",
+    okText: "确认取出启用",
   });
-  if (ok) toggleSkills("enable", names, agents);
+  if (ok) toggleSkills("unstash", names, agents);
 });
 $("#btn-batch-clear").addEventListener("click", () => {
   state.selected.clear();
@@ -1282,8 +1631,51 @@ $("#btn-update-all").addEventListener("click", async () => {
   if (ok) runApplyUpdates(names, false);
 });
 
+$("#btn-discover-batch").addEventListener("click", openBatchDiscoverModal);
+$("#btn-discover-batch-2").addEventListener("click", openBatchDiscoverModal);
+$("#discover-cancel").addEventListener("click", () => $("#discover-dialog").close());
+$("#discover-close-x").addEventListener("click", () => $("#discover-dialog").close());
+$("#discover-confirm-btn").addEventListener("click", confirmBatchDiscoverBind);
+$("#discover-results").addEventListener("change", (e) => {
+  const chk = e.target.closest(".discover-row-check");
+  if (chk) {
+    const skill = chk.dataset.discSkill;
+    const prev = batchDiscoverState.selections.get(skill) ?? { checked: false, candidateIndex: 0 };
+    batchDiscoverState.selections.set(skill, { ...prev, checked: chk.checked });
+    chk.closest(".discover-row")?.classList.toggle("is-checked", chk.checked);
+    updateBatchDiscoverFooter();
+    return;
+  }
+  const sel = e.target.closest(".discover-select");
+  if (sel) {
+    const skill = sel.dataset.discSelect;
+    const idx = Number.parseInt(sel.value, 10) || 0;
+    batchDiscoverState.selections.set(skill, { checked: true, candidateIndex: idx });
+    renderBatchDiscoverResults();
+  }
+});
+$("#discover-results").addEventListener("click", (e) => {
+  const manualBtn = e.target.closest("[data-manual-bind-from-batch]");
+  if (manualBtn) {
+    const skill = manualBtn.dataset.manualBindFromBatch;
+    $("#discover-dialog").close();
+    openBindModal(skill, "", "", false);
+  }
+});
+
 $("#bind-cancel").addEventListener("click", () => $("#bind-dialog").close());
 $("#bind-detect-btn").addEventListener("click", runBindDetect);
+$("#bind-discover-btn").addEventListener("click", () => {
+  const name = $("#bind-skill-name").textContent;
+  if (name) runSingleDiscover(name);
+});
+$("#bind-discover-list").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-pick-discovered]");
+  if (!btn) return;
+  const idx = Number.parseInt(btn.dataset.pickDiscovered, 10);
+  const cand = bindState.discoveredCandidates[idx];
+  if (cand) applyDiscoveredCandidateToForm(cand, true);
+});
 $("#bind-repo").addEventListener("input", () => {
   bindState.detectedSubpath = null;
   bindState.manualEdited = false;
@@ -1302,7 +1694,7 @@ $("#bind-candidates").addEventListener("click", (e) => {
   document.querySelectorAll("#bind-candidates .cand-btn").forEach((b) =>
     b.classList.toggle("selected", b === btn)
   );
-  showDetectStatus(`已选择目录：${sub || "(仓库根目录)"}，点击「自动识别并保存」即可完成关联。`, "ok");
+  showDetectStatus(`已选择目录：${sub || "(仓库根目录)"}，点击「确认关联」即可完成保存。`, "ok");
 });
 $("#bind-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -1343,7 +1735,7 @@ $("#bind-form").addEventListener("submit", async (e) => {
     showDetectStatus(`关联失败：${err.message}`, "danger");
   } finally {
     submitBtn.disabled = false;
-    submitBtn.textContent = "自动识别并保存";
+    submitBtn.textContent = "确认关联";
   }
 });
 

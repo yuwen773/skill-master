@@ -43,7 +43,7 @@ export interface SkillInstance {
   agent: AgentId;
   path: string;
   realPath: string | null;
-  status: "active" | "standby";
+  status: "active" | "stashed";
   isLink: boolean;
   linkTarget?: string;
   isBrokenLink: boolean;
@@ -106,7 +106,7 @@ export interface UnifiedSkill {
   source: SourceInfo;
   visibility: "auto" | "slash-only";
   activeAgents: AgentId[];
-  standbyAgents: AgentId[];
+  stashedAgents: AgentId[];
   instances: SkillInstance[];
   defects: RuntimeDefect[];
   diff?: CrossAgentDiff;
@@ -114,19 +114,19 @@ export interface UnifiedSkill {
   lastSeen?: string | null;
 }
 
-export interface StandbyEntry {
+export interface StashEntry {
   name: string;
   agent: AgentId;
   kind: "dir" | "link";
   originalPath: string;
-  standbyPath?: string;
+  stashPath?: string;
   linkTarget?: string;
-  disabledAt: string;
+  stashedAt: string;
 }
 
-export interface StandbyManifest {
+export interface StashManifest {
   version: 1;
-  entries: StandbyEntry[];
+  entries: StashEntry[];
 }
 
 export interface UserSourceBinding {
@@ -178,9 +178,9 @@ export interface ScanReport {
   summary: {
     totalUnique: number;
     activeUnique: number;
-    standbyOnlyUnique: number;
+    stashedOnlyUnique: number;
     byAgentActive: Record<AgentId, number>;
-    byAgentStandby: Record<AgentId, number>;
+    byAgentStashed: Record<AgentId, number>;
     autoDiscoverable: number;
     slashOnly: number;
     defectsHigh: number;
@@ -192,4 +192,40 @@ export interface ScanReport {
   skills: UnifiedSkill[];
   defects: RuntimeDefect[];
   diffs: CrossAgentDiff[];
+}
+
+export type DiscoveryProvider =
+  | "local-clue"
+  | "skills-sh"
+  | "skillhub"
+  | "github-search";
+
+export type DiscoveryConfidence = "high" | "medium" | "low";
+
+export interface DiscoveryCandidate {
+  repo: string;
+  url: string;
+  subpath?: string;
+  subpathVerified: boolean;
+  subpathCandidates?: string[];
+  skillId?: string;
+  providers: DiscoveryProvider[];
+  confidence: DiscoveryConfidence;
+  score: number;
+  reasons: string[];
+  installs?: number;
+  stars?: number;
+  remoteDescription?: string;
+  descriptionZh?: string;
+  contentSimilarity?: number;
+}
+
+export interface SkillDiscoveryResult {
+  skill: string;
+  currentRepo?: string;
+  status: "matched" | "ambiguous" | "not-found" | "skipped";
+  recommended?: DiscoveryCandidate;
+  candidates: DiscoveryCandidate[];
+  localClues: string[];
+  warnings: string[];
 }

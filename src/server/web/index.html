@@ -34,12 +34,12 @@
           <span class="nav-text">我的技能库</span>
           <span class="nav-count" id="nav-count-skills">0</span>
         </button>
-        <button class="nav-item" data-view="paused">
+        <button class="nav-item" data-view="stashed">
           <span class="nav-icon">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
           </span>
-          <span class="nav-text">已停用 (Standby)</span>
-          <span class="nav-count warn" id="nav-count-paused" hidden>0</span>
+          <span class="nav-text">暂存柜 (Stash)</span>
+          <span class="nav-count warn" id="nav-count-stashed" hidden>0</span>
         </button>
         <button class="nav-item" data-view="updates">
           <span class="nav-icon">
@@ -83,8 +83,8 @@
 
       <div class="sidebar-footer">
         <div class="safe-tip">
-          <strong>停用 (Standby) ≠ 卸载删除</strong>
-          <p>停用后会安全移至 <code>~/.skill-master/standby/</code>（Junction 仅摘链接不碰源仓），随时打开开关即可恢复。</p>
+          <strong>暂存 (Stash) ≠ 卸载删除</strong>
+          <p>像 <code>git stash</code> 一样安全收进 <code>~/.skill-master/stash/</code>（Junction 仅摘链接不碰源仓），随时打开开关即可原样取出。</p>
         </div>
         <button id="btn-theme" class="theme-toggle">
           <span id="theme-label">切换深色外观</span>
@@ -126,13 +126,13 @@
           <div class="stat-num" id="kpi-active">-</div>
           <div class="stat-hint" id="kpi-active-sub">读取中...</div>
         </div>
-        <div class="stat-card clickable" id="card-goto-paused" title="点击查看并重新启用已停用的技能">
+        <div class="stat-card clickable" id="card-goto-stashed" title="点击查看暂存柜并随时取出启用">
           <div class="stat-top">
-            <span class="stat-label">已停用</span>
+            <span class="stat-label">暂存柜 (Stash)</span>
             <span class="dot gray"></span>
           </div>
-          <div class="stat-num" id="kpi-paused">-</div>
-          <div class="stat-hint">不删文件，点击查看并随时重新启用</div>
+          <div class="stat-num" id="kpi-stashed">-</div>
+          <div class="stat-hint">不删文件，点击查看并随时取出启用</div>
         </div>
         <div class="stat-card clickable" id="card-goto-updates">
           <div class="stat-top">
@@ -162,14 +162,14 @@
           <div class="segmented" id="status-filters">
             <button class="seg-btn active" data-filter="all">全部</button>
             <button class="seg-btn" data-filter="active">已启用</button>
-            <button class="seg-btn" data-filter="standby" title="已停用并保存在 Standby 暂存区，不删文件">已停用 (Standby)</button>
+            <button class="seg-btn" data-filter="stashed" title="已收进 Stash 暂存柜，不删文件，随时取出">已暂存 (Stash)</button>
             <button class="seg-btn" data-filter="auto" title="模型可根据 description 自动调用">auto 自动</button>
             <button class="seg-btn" data-filter="slash-only" title="声明了 disable-model-invocation: true，仅手动 /命令触发">/slash 手动</button>
             <button class="seg-btn" data-filter="untracked" title="尚未关联上游 GitHub 仓库">Untracked 无源</button>
           </div>
           <select id="sort-select" class="select-input" title="排序方式">
             <option value="active-first">已启用优先</option>
-            <option value="paused-first">已停用优先</option>
+            <option value="stashed-first">已暂存优先</option>
             <option value="name">按名称 A-Z</option>
           </select>
           <div class="segmented" id="group-mode-toggle" title="切换按套件聚合展示或平铺列表">
@@ -184,7 +184,8 @@
             <span>全选当前列表</span>
           </label>
           <div style="display:flex;align-items:center;gap:10px">
-            <button id="btn-restore-all-paused" class="btn btn-ok btn-sm" hidden>一键启用全部已停用</button>
+            <button id="btn-discover-batch" class="btn btn-secondary btn-sm" hidden>批量查找未关联 (0)</button>
+            <button id="btn-restore-all-stashed" class="btn btn-ok btn-sm" hidden>一键取出全部已暂存</button>
             <span class="list-meta" id="list-meta">共 0 个技能 · 点击技能名称可查看详情或按工具单独开关</span>
           </div>
         </div>
@@ -200,6 +201,7 @@
             <p id="updates-banner-desc">有正式 Release 的仓库默认对齐最新正式版（跳过 prerelease）；无 Release 的仓库自动追踪 main 分支。每项均可单独切换轨道，升级前自动快照备份并同步全部物理副本。</p>
           </div>
           <div class="banner-actions">
+            <button id="btn-discover-batch-2" class="btn btn-secondary" hidden>批量查找未关联</button>
             <button id="btn-check-updates-2" class="btn btn-secondary">立即检查</button>
             <button id="btn-update-all" class="btn btn-primary" hidden>一键安全升级全部</button>
           </div>
@@ -229,8 +231,8 @@
   <div id="batch-dock" class="batch-dock" hidden>
     <span class="dock-count" id="batch-count">已选中 0 个技能</span>
     <div class="dock-btns">
-      <button id="btn-batch-disable" class="btn btn-warn">批量停用</button>
-      <button id="btn-batch-enable" class="btn btn-ok">批量启用</button>
+      <button id="btn-batch-stash" class="btn btn-warn">批量暂存 (Stash)</button>
+      <button id="btn-batch-unstash" class="btn btn-ok">批量取出启用</button>
       <button id="btn-batch-clear" class="btn btn-ghost-light">取消选择</button>
     </div>
   </div>
@@ -274,15 +276,24 @@
   </aside>
 
   <!-- Bind GitHub Source Modal -->
-  <dialog id="bind-dialog" class="modal">
+  <dialog id="bind-dialog" class="modal modal-wide">
     <form id="bind-form" method="dialog">
-      <h3>关联更新来源（GitHub）</h3>
-      <p class="modal-sub">给 <strong id="bind-skill-name"></strong> 填上原作者的 GitHub 地址即可——系统会自动在仓库中扫描定位同名 <code>SKILL.md</code>。</p>
+      <div class="modal-head-row">
+        <h3>关联更新来源（GitHub）</h3>
+        <button type="button" id="bind-discover-btn" class="btn btn-secondary btn-sm">自动查找候选源</button>
+      </div>
+      <p class="modal-sub">给 <strong id="bind-skill-name"></strong> 查找或填写原作者 GitHub 地址。查找过程<strong>纯只读</strong>，仅在你核对并点击「确认关联」后才会保存。</p>
+
+      <div id="bind-discover-box" class="discover-box" hidden>
+        <div id="bind-discover-status" class="detect-status"></div>
+        <div id="bind-discover-list" class="discover-cand-list"></div>
+      </div>
+
       <label class="field">
         <span>GitHub 仓库地址（支持 owner/repo、主页网址或深层文件夹链接）</span>
         <div class="input-with-btn">
           <input id="bind-repo" type="text" required placeholder="https://github.com/作者/仓库名" />
-          <button type="button" id="bind-detect-btn" class="btn btn-secondary btn-sm">自动识别</button>
+          <button type="button" id="bind-detect-btn" class="btn btn-secondary btn-sm">识别子目录</button>
         </div>
       </label>
 
@@ -299,9 +310,42 @@
 
       <div class="modal-actions">
         <button type="button" id="bind-cancel" class="btn btn-secondary">取消</button>
-        <button type="submit" id="bind-submit-btn" class="btn btn-primary">自动识别并保存</button>
+        <button type="submit" id="bind-submit-btn" class="btn btn-primary">确认关联</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Batch Discovery & Explicit Review Modal -->
+  <dialog id="discover-dialog" class="modal modal-xl">
+    <div class="discover-modal-wrap">
+      <div class="modal-head-row">
+        <h3>批量查找 GitHub 更新源</h3>
+        <button type="button" id="discover-close-x" class="icon-btn" title="关闭">✕</button>
+      </div>
+      <p class="modal-sub">
+        自动聚合查询本地线索、<code>skills.sh</code>、<code>SkillHub</code> 与 GitHub 仓库，并核对远端 <code>SKILL.md</code> 内容相似度。
+        <strong>权限红线：查找阶段纯只读，仅你勾选并点击「确认关联已选」才会写入绑定配置。</strong>
+      </p>
+
+      <div id="discover-loading" class="discover-loading" hidden>
+        <div class="discover-spinner"></div>
+        <div>
+          <strong id="discover-loading-title">正在多源检索并核对 SKILL.md...</strong>
+          <p id="discover-loading-sub" class="modal-sub" style="margin:4px 0 0">通常需要 3–10 秒，绝不修改任何本地文件。</p>
+        </div>
+      </div>
+
+      <div id="discover-summary" class="discover-summary" hidden></div>
+      <div id="discover-results" class="discover-results"></div>
+
+      <div class="modal-actions discover-footer">
+        <span id="discover-selected-hint" class="list-meta">已勾选 0 项待关联</span>
+        <div style="display:flex;gap:8px">
+          <button type="button" id="discover-cancel" class="btn btn-secondary">取消</button>
+          <button type="button" id="discover-confirm-btn" class="btn btn-primary" disabled>确认关联已选 (0)</button>
+        </div>
+      </div>
+    </div>
   </dialog>
 
   <!-- Confirmation Modal -->

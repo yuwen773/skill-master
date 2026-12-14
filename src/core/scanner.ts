@@ -13,13 +13,13 @@ import { parseFrontmatter } from "./frontmatter.js";
 import { computeSkillContentHash } from "./hash.js";
 import { ALL_AGENTS, type RuntimePaths } from "./paths.js";
 import { loadSourceIndexes, resolveOwnerAndSource } from "./sources.js";
-import { readStandbyManifest } from "./standby.js";
+import { readStashManifest } from "./stash.js";
 
 function inspectSkillDir(
   name: string,
   agent: AgentId,
   entryPath: string,
-  status: "active" | "standby",
+  status: "active" | "stashed",
   overrideLinkTarget?: string
 ): SkillInstance {
   let isLink = false;
@@ -94,7 +94,7 @@ function inspectSkillDir(
 
 export function scanWorkspace(paths: RuntimePaths): ScanReport {
   const indexes = loadSourceIndexes(paths);
-  const standbyManifest = readStandbyManifest(paths);
+  const stashManifest = readStashManifest(paths);
   const byName = new Map<string, SkillInstance[]>();
 
   const pushInstance = (inst: SkillInstance) => {
@@ -120,29 +120,29 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
     }
   }
 
-  // 2. Scan standby manifest entries
-  const seenStandby = new Set<string>();
-  for (const entry of standbyManifest.entries) {
+  // 2. Scan stash manifest entries
+  const seenStashed = new Set<string>();
+  for (const entry of stashManifest.entries) {
     const key = `${entry.agent}:${entry.name}`;
-    seenStandby.add(key);
+    seenStashed.add(key);
     if (entry.kind === "link") {
       pushInstance(
-        inspectSkillDir(entry.name, entry.agent, entry.originalPath, "standby", entry.linkTarget)
+        inspectSkillDir(entry.name, entry.agent, entry.originalPath, "stashed", entry.linkTarget)
       );
-    } else if (entry.standbyPath && fs.existsSync(entry.standbyPath)) {
-      pushInstance(inspectSkillDir(entry.name, entry.agent, entry.standbyPath, "standby"));
+    } else if (entry.stashPath && fs.existsSync(entry.stashPath)) {
+      pushInstance(inspectSkillDir(entry.name, entry.agent, entry.stashPath, "stashed"));
     }
   }
 
-  // 3. Scan any unindexed folders inside ~/.skill-master/standby/<agent>/
+  // 3. Scan any unindexed folders inside ~/.skill-master/stash/<agent>/
   for (const agent of ALL_AGENTS) {
-    const sDir = path.join(paths.standbyDir, agent);
+    const sDir = path.join(paths.stashDir, agent);
     if (!fs.existsSync(sDir)) continue;
     for (const entry of fs.readdirSync(sDir, { withFileTypes: true })) {
       if (entry.name.startsWith(".")) continue;
       const key = `${agent}:${entry.name}`;
-      if (seenStandby.has(key)) continue;
-      pushInstance(inspectSkillDir(entry.name, agent, path.join(sDir, entry.name), "standby"));
+      if (seenStashed.has(key)) continue;
+      pushInstance(inspectSkillDir(entry.name, agent, path.join(sDir, entry.name), "stashed"));
     }
   }
 
@@ -151,19 +151,19 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
   const allDiffs: CrossAgentDiff[] = [];
 
   const byAgentActive: Record<AgentId, number> = { agents: 0, claude: 0, codex: 0, gemini: 0 };
-  const byAgentStandby: Record<AgentId, number> = { agents: 0, claude: 0, codex: 0, gemini: 0 };
+  const byAgentStashed: Record<AgentId, number> = { agents: 0, claude: 0, codex: 0, gemini: 0 };
 
   for (const name of Array.from(byName.keys()).sort((a, b) => a.localeCompare(b))) {
     const instances = byName.get(name)!;
     const activeAgents = Array.from(
       new Set(instances.filter((i) => i.status === "active").map((i) => i.agent))
     );
-    const standbyAgents = Array.from(
-      new Set(instances.filter((i) => i.status === "standby").map((i) => i.agent))
+    const stashedAgents = Array.from(
+      new Set(instances.filter((i) => i.status === "stashed").map((i) => i.agent))
     );
 
     for (const a of activeAgents) byAgentActive[a]++;
-    for (const a of standbyAgents) byAgentStandby[a]++;
+    for (const a of stashedAgents) byAgentStashed[a]++;
 
     const primary = instances.find((i) => i.status === "active" && i.hasSkillMd) ?? instances[0];
     const distinctRealPaths = Array.from(
@@ -225,7 +225,7 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
       source,
       visibility: allSlashOnly ? "slash-only" : "auto",
       activeAgents,
-      standbyAgents,
+      stashedAgents,
       instances,
       defects,
       diff,
@@ -233,8 +233,8 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
   }
 
   const activeUnique = skills.filter((s) => s.activeAgents.length > 0).length;
-  const standbyOnlyUnique = skills.filter(
-    (s) => s.activeAgents.length === 0 && s.standbyAgents.length > 0
+  const stashedOnlyUnique = skills.filter(
+    (s) => s.activeAgents.length === 0 && s.stashedAgents.length > 0
   ).length;
   const trackedSources = skills.filter(
     (s) => s.source.kind === "github" || s.source.kind === "git" || s.owner === "local-dev-repo"
@@ -245,9 +245,9 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
     summary: {
       totalUnique: skills.length,
       activeUnique,
-      standbyOnlyUnique,
+      stashedOnlyUnique,
       byAgentActive,
-      byAgentStandby,
+      byAgentStashed,
       autoDiscoverable: skills.filter((s) => s.activeAgents.length > 0 && s.visibility === "auto").length,
       slashOnly: skills.filter((s) => s.activeAgents.length > 0 && s.visibility === "slash-only").length,
       defectsHigh: allDefects.filter((d) => d.severity === "HIGH").length,

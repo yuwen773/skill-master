@@ -47,6 +47,7 @@ export interface SubpathDetectionResult {
   matchedSubpath: string | null; // "" means repo root; null means ambiguous or not found
   reason: "exact-folder" | "root-skill" | "single-skill" | "ambiguous" | "not-found";
   candidates: string[];          // all subpaths containing a SKILL.md ("" represents repo root)
+  commitSha?: string;
 }
 
 /**
@@ -83,12 +84,30 @@ export function matchSkillSubpathFromPaths(
     return { matchedSubpath: exactMatches[0], reason: "exact-folder", candidates };
   }
   if (exactMatches.length > 1) {
-    // Prefer canonical skills/<name> path if present
-    const preferred = exactMatches.find((s) => s.toLowerCase() === `skills/${targetLower}`);
-    if (preferred) {
-      return { matchedSubpath: preferred, reason: "exact-folder", candidates };
+    // Prefer canonical skill directory locations in priority order
+    const preferredOrder = [
+      `skills/${targetLower}`,
+      `.agents/skills/${targetLower}`,
+      `.claude/skills/${targetLower}`,
+      targetLower,
+    ];
+    for (const pref of preferredOrder) {
+      const hit = exactMatches.find((s) => s.toLowerCase() === pref);
+      if (hit) {
+        return { matchedSubpath: hit, reason: "exact-folder", candidates };
+      }
     }
     return { matchedSubpath: null, reason: "ambiguous", candidates: exactMatches };
+  }
+
+  // 1b. Vendor-prefixed skill name matching folder basename (e.g. "vercel-react-best-practices" -> "skills/react-best-practices")
+  const suffixMatches = candidates.filter((sub) => {
+    if (!sub) return false;
+    const base = sub.split("/").pop()?.toLowerCase() ?? "";
+    return base.length >= 6 && targetLower.endsWith(`-${base}`);
+  });
+  if (suffixMatches.length === 1) {
+    return { matchedSubpath: suffixMatches[0], reason: "exact-folder", candidates };
   }
 
   // 2. Single SKILL.md at repo root (e.g. eze-is/web-access)
@@ -112,16 +131,23 @@ export function matchSkillSubpathFromPaths(
 export async function detectSkillSubpathInRepo(
   repo: string,
   skillName: string,
-  branch?: string
+  branch?: string,
+  treeCache?: Map<string, Promise<RepoTreeCache>>
 ): Promise<SubpathDetectionResult> {
   const token = getGitHubToken();
-  const tree = await fetchRepoTree(repo, "stable", branch, token);
+  const cacheKey = `${repo.toLowerCase()}|${branch ?? ""}`;
+  let treePromise = treeCache?.get(cacheKey);
+  if (!treePromise) {
+    treePromise = fetchRepoTree(repo, "stable", branch, token);
+    treeCache?.set(cacheKey, treePromise);
+  }
+  const tree = await treePromise;
   const blobPaths = tree.blobs.map((b) => b.path);
   const matched = matchSkillSubpathFromPaths(skillName, blobPaths);
-  return { repo, ...matched };
+  return { repo, commitSha: tree.commitSha, ...matched };
 }
 
-function getGitHubToken(): string | undefined {
+export function getGitHubToken(): string | undefined {
   if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
   if (process.env.GH_TOKEN) return process.env.GH_TOKEN;
   try {
@@ -136,7 +162,7 @@ function getGitHubToken(): string | undefined {
   }
 }
 
-function ghHeaders(token?: string): Record<string, string> {
+export function ghHeaders(token?: string): Record<string, string> {
   const h: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "User-Agent": "skill-master/0.1.0",

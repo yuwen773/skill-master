@@ -46,7 +46,7 @@ export function probeInstanceDefects(
 ): RuntimeDefect[] {
   const defects: RuntimeDefect[] = [];
 
-  if (inst.status === "standby") return defects;
+  if (inst.status === "stashed") return defects;
 
   if (inst.isBrokenLink) {
     defects.push({

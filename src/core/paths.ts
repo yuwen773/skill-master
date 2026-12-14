@@ -9,8 +9,10 @@ export interface RuntimePaths {
   skillsManagerDbPath: string;
   skillsManagerLibDir: string;
   stateDir: string;
-  standbyDir: string;
-  standbyManifestPath: string;
+  stashDir: string;
+  stashManifestPath: string;
+  legacyStandbyDir: string;
+  legacyStandbyManifestPath: string;
   snapshotsDir: string;
   registryPath: string;
 }
@@ -30,8 +32,10 @@ export function getRuntimePaths(homeOverride?: string): RuntimePaths {
     skillsManagerDbPath: path.join(homeDir, ".skills-manager", "skills-manager.db"),
     skillsManagerLibDir: path.join(homeDir, ".skills-manager", "skills"),
     stateDir,
-    standbyDir: path.join(stateDir, "standby"),
-    standbyManifestPath: path.join(stateDir, "standby-manifest.json"),
+    stashDir: path.join(stateDir, "stash"),
+    stashManifestPath: path.join(stateDir, "stash-manifest.json"),
+    legacyStandbyDir: path.join(stateDir, "standby"),
+    legacyStandbyManifestPath: path.join(stateDir, "standby-manifest.json"),
     snapshotsDir: path.join(stateDir, "snapshots"),
     registryPath: path.join(stateDir, "registry.json"),
   };

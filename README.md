@@ -1,6 +1,6 @@
 # Skill Master v0.1
 
-跨 Agent（Claude Code / Codex / Antigravity / Gemini CLI）的 **AI 技能管家**：支持套件聚合、停用暂存（Standby）、Release 优先全渠道安全更新与运行时体检。
+跨 Agent（Claude Code / Codex / Antigravity / Gemini CLI）的 **AI 技能管家**：支持套件聚合、暂存柜（Stash）、多源智能查找关联、Release 优先全渠道安全更新与运行时体检。
 
 - **零运行时外部依赖**（纯 Node.js 22+ TypeScript，原生 `node:sqlite` + `fetch` + `http`）
 - **零常驻后台进程**：随开随用，关闭即退出
@@ -29,14 +29,19 @@ sm doctor
 # 全渠道检查上游更新（默认 Release 稳定版优先，无 Release 自动回退 main）
 sm check
 
+# 多源智能查找未关联技能的 GitHub 上游源（默认纯只读，不修改配置；加 -i 进入逐项确认）
+sm discover
+sm discover -i
+sm discover pptx
+
 # 安全升级单个技能或整个仓库套件（自动备份快照 + 同步全部物理副本）
 sm update web-access
 sm update mattpocock/skills
 sm update --all
 
-# 停用 / 重新启用技能（不删文件，存于 ~/.skill-master/standby/）
-sm disable archify pptx
-sm enable archify pptx
+# 暂存 / 取出启用技能（像 git stash 一样不删文件，存于 ~/.skill-master/stash/；兼容 disable/enable/pop 别名）
+sm stash archify pptx
+sm unstash archify pptx
 
 # 切换单个技能追踪轨道（stable 稳定版 / main 主干尝鲜）
 sm channel web-access main

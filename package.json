@@ -1,7 +1,7 @@
 {
   "name": "skill-master",
   "version": "0.1.0",
-  "description": "Cross-agent Skill runtime diagnostics, standby drawer, and unified safe updater for Claude Code, Codex, Antigravity, and Gemini CLI.",
+  "description": "Cross-agent Skill runtime diagnostics, Stash vault, smart source discovery, and unified safe updater for Claude Code, Codex, Antigravity, and Gemini CLI.",
   "type": "module",
   "bin": {
     "skill-master": "./dist/cli/index.js",
