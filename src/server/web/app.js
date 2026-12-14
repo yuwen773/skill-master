@@ -74,7 +74,7 @@ const state = {
   groupMode: "suite",
   expandedSuites: new Set(),
   expandedUpdateSuites: new Set(),
-  selectedDay: null,
+  selectedDay: undefined, // undefined = auto-show latest active day; "" = user collapsed; "YYYY-MM-DD" = pinned day
   search: "",
   selected: new Set(),
   drawerSkill: null,
@@ -118,18 +118,164 @@ function getUpdateFor(name) {
   return state.updates.find((u) => u.name === name);
 }
 
+/* ============================================================
+   UNIFIED APPLE-HIG MOTION PRIMITIVES (Interruptible & Reduced-Motion Safe)
+   ============================================================ */
+const REDUCED_MOTION_MQ = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+function prefersReducedMotion() {
+  return Boolean(REDUCED_MOTION_MQ?.matches);
+}
+
+function animateSwap(el, keyframes, opts) {
+  if (!el || prefersReducedMotion() || typeof el.animate !== "function") return null;
+  if (el._smAnim) {
+    try { el._smAnim.cancel(); } catch {}
+  }
+  const anim = el.animate(keyframes, { fill: "none", ...opts });
+  el._smAnim = anim;
+  anim.onfinish = () => { if (el._smAnim === anim) el._smAnim = null; };
+  anim.oncancel = () => { if (el._smAnim === anim) el._smAnim = null; };
+  return anim;
+}
+
+function setCounterText(el, nextValue) {
+  if (!el) return;
+  const next = String(nextValue);
+  const prev = el.textContent;
+  if (prev === next) return;
+  el.textContent = next;
+  if (prev && prev !== "-") {
+    animateSwap(
+      el,
+      [
+        { transform: "translate3d(0, -2px, 0) scale(1.08)", opacity: 0.72 },
+        { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
+      ],
+      { duration: 180, easing: "cubic-bezier(0.32, 0.72, 0, 1)" }
+    );
+  }
+}
+
+let pillRafId = 0;
+let pillForceInstant = false;
+
+function ensureTabIndicator(container) {
+  let ind = container.querySelector(":scope > .tab-indicator");
+  if (!ind) {
+    ind = document.createElement("span");
+    ind.className = "tab-indicator";
+    ind.setAttribute("aria-hidden", "true");
+    container.prepend(ind);
+    container.classList.add("has-indicator");
+  }
+  return ind;
+}
+
+function measureAndApplyPills(containers, instant = false) {
+  const valid = containers.filter(Boolean);
+  if (valid.length === 0) return;
+
+  // Phase 1: Batch DOM reads (zero interleaved read/write layout thrash)
+  const measurements = valid.map((container) => {
+    const ind = ensureTabIndicator(container);
+    const active = container.querySelector(".arc-tab.active:not([hidden])");
+    if (!active || container.hidden || active.offsetWidth === 0) {
+      return { ind, visible: false };
+    }
+    return {
+      ind,
+      visible: true,
+      left: active.offsetLeft,
+      top: active.offsetTop,
+      width: active.offsetWidth,
+      height: active.offsetHeight,
+      shouldSnap: instant || !ind.classList.contains("is-ready") || prefersReducedMotion(),
+    };
+  });
+
+  // Phase 2: Batch DOM writes
+  const snapped = [];
+  for (const m of measurements) {
+    if (!m.visible) {
+      m.ind.classList.remove("is-ready");
+      continue;
+    }
+    if (m.shouldSnap) {
+      m.ind.classList.add("is-instant");
+      snapped.push(m.ind);
+    }
+    m.ind.style.width = `${m.width}px`;
+    m.ind.style.height = `${m.height}px`;
+    m.ind.style.transform = `translate3d(${m.left}px, ${m.top}px, 0)`;
+    m.ind.classList.add("is-ready");
+  }
+
+  if (snapped.length > 0) {
+    requestAnimationFrame(() => {
+      for (const ind of snapped) ind.classList.remove("is-instant");
+    });
+  }
+}
+
+function syncSlidingPill(container, instant = false) {
+  if (!container) return;
+  measureAndApplyPills([container], instant);
+}
+
+function syncAllSlidingPills(instant = false) {
+  if (instant) pillForceInstant = true;
+  if (pillRafId) return;
+  pillRafId = requestAnimationFrame(() => {
+    const useInstant = pillForceInstant;
+    pillRafId = 0;
+    pillForceInstant = false;
+    measureAndApplyPills(
+      [$("#status-filters"), $("#group-mode-toggle"), $("#doctor-category-filters")],
+      useInstant
+    );
+  });
+}
+
+function updateToastLift() {
+  const toast = $("#toast");
+  const dock = $("#batch-dock");
+  if (!toast) return;
+  const dockVisible = Boolean(dock && dock.classList.contains("is-visible"));
+  const lift = dockVisible ? -Math.max(56, (dock.offsetHeight || 48) + 12) : 0;
+  toast.style.setProperty("--toast-lift", `${lift}px`);
+  toast.classList.toggle("with-dock", dockVisible);
+}
+
+function hideToast() {
+  const el = $("#toast");
+  if (!el) return;
+  state.lastUndo = null;
+  if (el.contains(document.activeElement)) {
+    document.activeElement.blur();
+  }
+  el.classList.remove("is-visible");
+  el.setAttribute("aria-hidden", "true");
+  el.inert = true;
+}
+
 function showToast(msg, undoAction = null) {
   const el = $("#toast");
   const undoBtn = $("#toast-undo");
   $("#toast-msg").textContent = msg;
   state.lastUndo = undoAction;
   undoBtn.hidden = !undoAction;
-  const dock = $("#batch-dock");
-  el.classList.toggle("with-dock", Boolean(dock && !dock.hidden));
-  el.hidden = false;
+  updateToastLift();
+  el.inert = false;
+  el.setAttribute("aria-hidden", "false");
+  el.classList.add("is-visible");
+  const sr = $("#sr-status");
+  if (sr) {
+    sr.textContent = "";
+    requestAnimationFrame(() => { sr.textContent = msg; });
+  }
   clearTimeout(showToast._timer);
   showToast._timer = setTimeout(() => {
-    el.hidden = true;
+    hideToast();
   }, undoAction ? 8000 : 3400);
 }
 
@@ -155,15 +301,48 @@ async function api(url, opts) {
 /* ============================================================
    ARC THEME & FILM GRAIN PERSISTENCE
    ============================================================ */
-function setArcTheme(themeName, persist = true) {
+let veilRafId = 0;
+
+function setArcTheme(themeName, persist = true, animate = true) {
   const valid = ["periwinkle", "sunset", "glacier", "midnight", "ember"];
   const next = valid.includes(themeName) ? themeName : "periwinkle";
+  const prev = state.theme;
+  const shell = $("#arc-shell");
+  const veil = $("#arc-theme-veil");
+
+  if (animate && prev !== next && veil && shell && !prefersReducedMotion()) {
+    const currentVeilOpacity = Number.parseFloat(getComputedStyle(veil).opacity || "0");
+    // Only capture outgoing gradient when previous fade has settled; if already mid-fade,
+    // keep the outgoing veil fading smoothly into the new target underneath (zero flash!)
+    if (currentVeilOpacity <= 0.05) {
+      const prevGrad = getComputedStyle(shell).getPropertyValue("--frame-grad").trim();
+      if (prevGrad) {
+        if (veilRafId) {
+          cancelAnimationFrame(veilRafId);
+          veilRafId = 0;
+        }
+        veil.style.background = prevGrad;
+        veil.classList.add("is-fading");
+        void veil.offsetWidth;
+      }
+    }
+  }
+
   state.theme = next;
   document.documentElement.dataset.theme = next;
-  $("#arc-shell").dataset.theme = next;
+  shell.dataset.theme = next;
   document.querySelectorAll("#theme-dots .space-dot-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.theme === next);
   });
+
+  if (veil && veil.classList.contains("is-fading")) {
+    if (veilRafId) cancelAnimationFrame(veilRafId);
+    veilRafId = requestAnimationFrame(() => {
+      veilRafId = 0;
+      veil.classList.remove("is-fading");
+    });
+  }
+
   if (persist) {
     try { localStorage.setItem("sm.arc.theme", next); } catch {}
   }
@@ -172,11 +351,26 @@ function setArcTheme(themeName, persist = true) {
 function initPersistedAppearance() {
   try {
     const savedTheme = localStorage.getItem("sm.arc.theme");
-    if (savedTheme) setArcTheme(savedTheme, false);
+    if (savedTheme) setArcTheme(savedTheme, false, false);
   } catch {}
   const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
   const kbd = $("#cmd-kbd");
   if (kbd) kbd.textContent = isMac ? "⌘K" : "Ctrl K";
+
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(() => {
+      syncAllSlidingPills(true);
+      updateToastLift();
+    });
+    for (const el of [$("#status-filters"), $("#group-mode-toggle"), $("#doctor-category-filters"), $("#batch-dock")]) {
+      if (el) ro.observe(el);
+    }
+  } else {
+    window.addEventListener("resize", () => {
+      syncAllSlidingPills(true);
+      updateToastLift();
+    });
+  }
 }
 
 /* ============================================================
@@ -211,7 +405,19 @@ function renderAll() {
 
 function updateCanvasTitle() {
   const custom = VIEW_TITLES[state.view];
-  $("#page-title").textContent = custom ?? (AGENT_TITLES[state.agent] || "全部空间");
+  const nextTitle = custom ?? (AGENT_TITLES[state.agent] || "全部空间");
+  const h1 = $("#page-title");
+  if (h1.textContent !== nextTitle) {
+    h1.textContent = nextTitle;
+    animateSwap(
+      h1,
+      [
+        { opacity: 0.45, transform: "translate3d(0, 3px, 0)" },
+        { opacity: 1, transform: "translate3d(0, 0, 0)" },
+      ],
+      { duration: 150, easing: "cubic-bezier(0.2, 0, 0, 1)" }
+    );
+  }
 }
 
 function updateCanvasActions() {
@@ -265,12 +471,12 @@ function getAutoFixableDefects() {
 
 function renderSidebarAndHeader() {
   const s = state.report.summary;
-  $("#nav-count-skills").textContent = String(s.totalUnique);
-  $("#side-agent-all").textContent = String(s.activeUnique);
-  $("#side-agent-agents").textContent = String(s.byAgentActive.agents);
-  $("#side-agent-claude").textContent = String(s.byAgentActive.claude);
-  $("#side-agent-codex").textContent = String(s.byAgentActive.codex);
-  $("#side-agent-gemini").textContent = String(s.byAgentActive.gemini);
+  setCounterText($("#nav-count-skills"), s.totalUnique);
+  setCounterText($("#side-agent-all"), s.activeUnique);
+  setCounterText($("#side-agent-agents"), s.byAgentActive.agents);
+  setCounterText($("#side-agent-claude"), s.byAgentActive.claude);
+  setCounterText($("#side-agent-codex"), s.byAgentActive.codex);
+  setCounterText($("#side-agent-gemini"), s.byAgentActive.gemini);
 
   const hasGeminiSkills = state.report.skills.some(
     (sk) => sk.activeAgents.includes("gemini") || sk.stashedAgents.includes("gemini")
@@ -278,10 +484,10 @@ function renderSidebarAndHeader() {
   $("#btn-agent-gemini").hidden = !hasGeminiSkills && state.agent !== "gemini";
 
   const stashedAnyCount = state.report.skills.filter((sk) => sk.stashedAgents.length > 0).length;
-  $("#meta-active").textContent = String(s.activeUnique);
-  $("#meta-stashed").textContent = String(stashedAnyCount);
+  setCounterText($("#meta-active"), s.activeUnique);
+  setCounterText($("#meta-stashed"), stashedAnyCount);
   $("#meta-goto-stashed").style.color = stashedAnyCount > 0 ? "var(--accent)" : "var(--muted)";
-  $("#meta-tracked").textContent = `${s.trackedSources}/${s.totalUnique}`;
+  setCounterText($("#meta-tracked"), `${s.trackedSources}/${s.totalUnique}`);
 
   const totalDefects = s.defectsHigh + s.defectsMedium + s.defectsLow;
   const metaHealth = $("#meta-health");
@@ -291,7 +497,7 @@ function renderSidebarAndHeader() {
     s.defectsHigh > 0 ? "var(--danger)" : totalDefects > 0 ? "var(--warn)" : "var(--ok)";
 
   const stashedNav = $("#nav-count-stashed");
-  stashedNav.textContent = String(stashedAnyCount);
+  setCounterText(stashedNav, stashedAnyCount);
   stashedNav.hidden = stashedAnyCount === 0;
 
   const stashTab = document.querySelector('#status-filters .arc-tab[data-filter="stashed"]');
@@ -310,12 +516,12 @@ function renderSidebarAndHeader() {
   const availCount = state.updates.filter((u) => u.status === "update-available").length;
   const updNav = $("#nav-count-updates");
   const updDot = $("#nav-dot-updates");
-  updNav.textContent = String(availCount);
+  setCounterText(updNav, availCount);
   updNav.hidden = availCount === 0;
   updDot.hidden = availCount === 0;
 
   const defNav = $("#nav-count-defects");
-  defNav.textContent = String(totalDefects);
+  setCounterText(defNav, totalDefects);
   defNav.hidden = totalDefects === 0;
 
   const hasTelemetry = Boolean(state.report.telemetryUpdatedAt);
@@ -331,11 +537,12 @@ function renderSidebarAndHeader() {
   if (hmNav) {
     const totalHits = state.telemetry?.totalHits ?? 0;
     hmNav.hidden = !hasTelemetry || totalHits === 0;
-    hmNav.textContent = String(totalHits);
+    setCounterText(hmNav, totalHits);
   }
 
   updateCanvasTitle();
   updateCanvasActions();
+  syncAllSlidingPills();
 }
 
 function getSuiteKey(sk) {
@@ -478,14 +685,22 @@ function getFilteredSkills() {
 function updateBatchDock() {
   const dock = $("#batch-dock");
   const n = state.selected.size;
-  dock.hidden = n === 0;
-  $("#batch-count").textContent = `已选中 ${n} 个技能`;
-  const toast = $("#toast");
-  if (toast) toast.classList.toggle("with-dock", n > 0);
+  const visible = n > 0;
+  if (!visible && dock.contains(document.activeElement)) {
+    document.activeElement.blur();
+  }
+  dock.inert = !visible;
+  dock.classList.toggle("is-visible", visible);
+  dock.setAttribute("aria-hidden", String(!visible));
+  if (visible) {
+    setCounterText($("#batch-count"), `已选中 ${n} 个技能`);
+  }
+  updateToastLift();
 }
 
 function renderSingleSkillRow(sk) {
-  const isChecked = state.selected.has(sk.name) ? "checked" : "";
+  const selected = state.selected.has(sk.name);
+  const isChecked = selected ? "checked" : "";
   const isOn =
     state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent);
 
@@ -534,7 +749,7 @@ function renderSingleSkillRow(sk) {
   ].join("");
 
   return `
-    <div class="arc-row ${isOn ? "" : "is-paused"}" data-open-drawer="${esc(sk.name)}">
+    <div class="arc-row ${isOn ? "" : "is-paused"} ${selected ? "is-selected" : ""}" data-open-drawer="${esc(sk.name)}">
       <input type="checkbox" class="row-check" data-name="${esc(sk.name)}" ${isChecked} />
       <div class="row-glyph">${esc(makeGlyph(sk.name))}</div>
       <div class="row-main">
@@ -593,12 +808,14 @@ function renderSkillsList() {
       `;
     }
     updateBatchDock();
+    syncAllSlidingPills();
     return;
   }
 
   if (state.groupMode === "flat" || state.search.trim().length > 0) {
     container.innerHTML = rows.map(renderSingleSkillRow).join("");
     updateBatchDock();
+    syncAllSlidingPills();
     return;
   }
 
@@ -631,11 +848,12 @@ function renderSkillsList() {
       const updCount = items.filter((sk) => getUpdateFor(sk.name)?.status === "update-available").length;
       const namesJson = esc(JSON.stringify(items.map((x) => x.name)));
 
+      const panelId = `suite-panel-${key.replace(/[^a-zA-Z0-9_-]+/g, "-")}`;
       return `
         <div class="suite-group ${expanded ? "expanded" : ""}">
           <div class="suite-header" data-toggle-suite="${esc(key)}">
-            <div class="suite-head-left">
-              <span class="suite-chevron">▶</span>
+            <button type="button" class="suite-head-left suite-trigger" data-toggle-suite="${esc(key)}" aria-expanded="${expanded}" aria-controls="${esc(panelId)}">
+              <span class="suite-chevron" aria-hidden="true">▶</span>
               <div>
                 <div class="suite-title">
                   <span>${esc(getSuiteDisplayName(key))}</span>
@@ -644,14 +862,16 @@ function renderSkillsList() {
                   ${updCount > 0 ? `<span class="pill update-ready">${updCount} 可升级</span>` : ""}
                 </div>
               </div>
-            </div>
+            </button>
             <div class="suite-head-right">
               ${onCount > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-suite-stash='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">暂存整套</button>` : ""}
               ${offCount > 0 ? `<button type="button" class="btn btn-ok btn-sm" data-suite-unstash='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">恢复整套</button>` : ""}
             </div>
           </div>
-          <div class="suite-body" ${expanded ? "" : "hidden"}>
-            ${items.map(renderSingleSkillRow).join("")}
+          <div class="suite-collapse" id="${esc(panelId)}" aria-hidden="${!expanded}" ${expanded ? "" : "inert"}>
+            <div class="suite-body">
+              ${items.map(renderSingleSkillRow).join("")}
+            </div>
           </div>
         </div>
       `;
@@ -666,6 +886,63 @@ function renderSkillsList() {
 
   container.innerHTML = suiteHtml + singlesHtml;
   updateBatchDock();
+  syncAllSlidingPills();
+}
+
+function renderHeatmapDayDetail(daily) {
+  const detailWrap = $("#hm-day-detail-wrap");
+  const detailEl = $("#hm-day-detail");
+  if (!detailWrap || !detailEl || !Array.isArray(daily)) return;
+  const pickedDay =
+    state.selectedDay === ""
+      ? null
+      : state.selectedDay
+        ? daily.find((d) => d.date === state.selectedDay)
+        : [...daily].reverse().find((d) => d.total > 0);
+
+  document.querySelectorAll("#hm-calendar-grid .hm-day-cell").forEach((cell) => {
+    const isSel = Boolean(pickedDay && cell.dataset.hmDay === pickedDay.date);
+    cell.classList.toggle("selected", isSel);
+    cell.setAttribute("aria-pressed", String(isSel));
+  });
+
+  if (pickedDay) {
+    const wasOpen = detailWrap.classList.contains("is-open");
+    const prevDate = detailEl.dataset.dayDate;
+    detailEl.dataset.dayDate = pickedDay.date;
+    const installedSet = new Set((state.report?.skills || []).map((s) => s.name));
+    const chips =
+      pickedDay.topSkills.length > 0
+        ? pickedDay.topSkills
+            .map((x) => {
+              const isGlobal = installedSet.has(x.skill);
+              return `<button type="button" class="pill ${isGlobal ? "" : "usage-cold"}" style="cursor:pointer" data-open-drawer="${esc(x.skill)}" title="${isGlobal ? "点击查看技能详情" : "来自历史会话（项目级或已卸载技能）"}">${esc(x.skill)} · ${x.count}次${isGlobal ? "" : " (项目/历史)"}</button>`;
+            })
+            .join(" ")
+        : `<span style="color:var(--muted)">当天无技能调用记录</span>`;
+    detailEl.innerHTML = `
+      <div><strong>${esc(pickedDay.date)}</strong> · 共 <strong>${pickedDay.total}</strong> 次触发</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">${chips}</div>
+    `;
+    detailWrap.inert = false;
+    detailWrap.classList.add("is-open");
+    detailWrap.setAttribute("aria-hidden", "false");
+    if (wasOpen && prevDate && prevDate !== pickedDay.date) {
+      animateSwap(
+        detailEl,
+        [{ opacity: 0.45, transform: "translate3d(0, 2px, 0)" }, { opacity: 1, transform: "translate3d(0, 0, 0)" }],
+        { duration: 150, easing: "cubic-bezier(0.2, 0, 0, 1)" }
+      );
+    }
+  } else {
+    if (detailWrap.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+    detailWrap.inert = true;
+    detailWrap.classList.remove("is-open");
+    detailWrap.setAttribute("aria-hidden", "true");
+    delete detailEl.dataset.dayDate;
+  }
 }
 
 /* ============================================================
@@ -701,11 +978,11 @@ function renderHeatmapView() {
   const coldActive = activeSkills.filter((s) => (s.hits30d ?? 0) === 0);
   const utilPct = activeSkills.length > 0 ? Math.round((usedActive.length / activeSkills.length) * 100) : 0;
 
-  $("#hm-total-hits").textContent = String(tel.totalHits ?? 0);
+  setCounterText($("#hm-total-hits"), tel.totalHits ?? 0);
   $("#hm-updated-at").textContent = `更新于 ${formatSnapTime(tel.updatedAt)}`;
-  $("#hm-util-rate").textContent = `${utilPct}%`;
+  setCounterText($("#hm-util-rate"), `${utilPct}%`);
   $("#hm-util-sub").textContent = `${usedActive.length} / ${activeSkills.length} 个已启用技能有调用`;
-  $("#hm-cold-count").textContent = String(coldActive.length);
+  setCounterText($("#hm-cold-count"), coldActive.length);
 
   // Agent share stacked bar
   const agentOrder = [
@@ -749,30 +1026,7 @@ function renderHeatmapView() {
     })
     .join("");
 
-  // Selected day detail strip
-  const detailEl = $("#hm-day-detail");
-  const pickedDay = state.selectedDay
-    ? daily.find((d) => d.date === state.selectedDay)
-    : [...daily].reverse().find((d) => d.total > 0);
-  if (pickedDay) {
-    detailEl.hidden = false;
-    const installedSet = new Set((state.report?.skills || []).map((s) => s.name));
-    const chips =
-      pickedDay.topSkills.length > 0
-        ? pickedDay.topSkills
-            .map((x) => {
-              const isGlobal = installedSet.has(x.skill);
-              return `<button type="button" class="pill ${isGlobal ? "" : "usage-cold"}" style="cursor:pointer" data-open-drawer="${esc(x.skill)}" title="${isGlobal ? "点击查看技能详情" : "来自历史会话（项目级或已卸载技能）"}">${esc(x.skill)} · ${x.count}次${isGlobal ? "" : " (项目/历史)"}</button>`;
-            })
-            .join(" ")
-        : `<span style="color:var(--muted)">当天无技能调用记录</span>`;
-    detailEl.innerHTML = `
-      <div><strong>${esc(pickedDay.date)}</strong> · 共 <strong>${pickedDay.total}</strong> 次触发</div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">${chips}</div>
-    `;
-  } else {
-    detailEl.hidden = true;
-  }
+  renderHeatmapDayDetail(daily);
 
   // Top 15 stacked horizontal bars
   const ranked = [...state.report.skills]
@@ -1046,11 +1300,12 @@ function renderUpdatesView() {
         })
         .join("");
 
+      const panelId = `upd-suite-panel-${repo.replace(/[^a-zA-Z0-9_-]+/g, "-")}`;
       return `
         <div class="suite-group ${expanded ? "expanded" : ""}">
           <div class="suite-header" data-toggle-update-suite="${esc(repo)}">
-            <div class="suite-head-left">
-              <span class="suite-chevron">▶</span>
+            <button type="button" class="suite-head-left suite-trigger" data-toggle-update-suite="${esc(repo)}" aria-expanded="${expanded}" aria-controls="${esc(panelId)}">
+              <span class="suite-chevron" aria-hidden="true">▶</span>
               <div>
                 <div class="suite-title">
                   <span style="font-family:var(--font-mono)">${esc(repo)}</span>
@@ -1061,14 +1316,16 @@ function renderUpdatesView() {
                 </div>
                 <div class="suite-sub">同仓库套件已聚合${dateStr}${relLink} · 点击展开单个成员</div>
               </div>
-            </div>
+            </button>
             <div class="suite-head-right">
               <button type="button" class="btn-link" data-switch-suite-channel='${allNamesJson}' data-suite-repo="${esc(repo)}" data-next-channel="${allMain ? "stable" : "main"}">${allMain ? "整套切回正式版" : "整套追踪 main"}</button>
               ${availItems.length > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-update-suite='${availNamesJson}' data-suite-repo="${esc(repo)}" data-suite-ver="${esc(rep.remoteVersion ?? "最新版")}" data-suite-notes="${esc(notes)}">升级整套 (${availItems.length})</button>` : ""}
             </div>
           </div>
           ${notes ? `<div class="suite-notes-wrap"><div class="release-excerpt">${esc(notes)}</div></div>` : ""}
-          <div class="suite-body" ${expanded ? "" : "hidden"}>${membersHtml}</div>
+          <div class="suite-collapse" id="${esc(panelId)}" aria-hidden="${!expanded}" ${expanded ? "" : "inert"}>
+            <div class="suite-body">${membersHtml}</div>
+          </div>
         </div>
       `;
     })
@@ -1211,6 +1468,7 @@ function renderDoctorView() {
       .join("");
   }
   updateCanvasActions();
+  syncAllSlidingPills();
 }
 
 /* ============================================================
@@ -1218,7 +1476,10 @@ function renderDoctorView() {
    ============================================================ */
 async function openDrawer(skillName) {
   state.drawerSkill = skillName;
-  $("#peek-modal").classList.add("open");
+  const modal = $("#peek-modal");
+  modal.inert = false;
+  modal.setAttribute("aria-hidden", "false");
+  modal.classList.add("open");
   $("#drawer-name").textContent = skillName;
   $("#drawer-badges").innerHTML = "";
   $("#drawer-desc").textContent = "正在加载技能信息...";
@@ -1361,6 +1622,11 @@ async function openDrawer(skillName) {
     }
 
     $("#drawer-md").textContent = data.markdown || "(无 SKILL.md 内容)";
+    animateSwap(
+      $("#peek-modal .peek-body"),
+      [{ opacity: 0.55 }, { opacity: 1 }],
+      { duration: 150, easing: "cubic-bezier(0.2, 0, 0, 1)" }
+    );
   } catch (err) {
     if (state.drawerSkill !== skillName) return;
     $("#drawer-badges").innerHTML = `<span class="pill warn">无法读取详情</span>`;
@@ -1373,23 +1639,44 @@ async function openDrawer(skillName) {
 
 function closeDrawer() {
   state.drawerSkill = null;
-  $("#peek-modal").classList.remove("open");
+  const modal = $("#peek-modal");
+  if (modal.contains(document.activeElement)) {
+    document.activeElement.blur();
+  }
+  modal.classList.remove("open");
+  modal.setAttribute("aria-hidden", "true");
+  modal.inert = true;
 }
 
 /* ============================================================
    COMMAND PALETTE (Ctrl K / ⌘K with full keyboard navigation)
    ============================================================ */
+let cmdFocusTimer = 0;
+
 function openCmdPalette() {
-  $("#cmd-modal").classList.add("open");
+  const modal = $("#cmd-modal");
+  modal.inert = false;
+  modal.setAttribute("aria-hidden", "false");
+  modal.classList.add("open");
   const inp = $("#cmd-input");
   inp.value = "";
   state.cmdActiveIndex = 0;
   renderCmdList("");
-  setTimeout(() => inp.focus(), 30);
+  clearTimeout(cmdFocusTimer);
+  cmdFocusTimer = setTimeout(() => {
+    if (modal.classList.contains("open")) inp.focus();
+  }, 30);
 }
 
 function closeCmdPalette() {
-  $("#cmd-modal").classList.remove("open");
+  clearTimeout(cmdFocusTimer);
+  const modal = $("#cmd-modal");
+  if (modal.contains(document.activeElement)) {
+    document.activeElement.blur();
+  }
+  modal.classList.remove("open");
+  modal.setAttribute("aria-hidden", "true");
+  modal.inert = true;
 }
 
 function renderCmdList(query) {
@@ -1682,6 +1969,7 @@ async function runApplyUpdates(names, force = false) {
 
 async function runRefreshTelemetry(silent = false) {
   if (state.loadingTelemetry) return;
+  const hadTelemetryBefore = Boolean(state.telemetry);
   state.loadingTelemetry = true;
   state.telemetryError = null;
   const topBtn = $("#btn-heatmap-refresh-top");
@@ -1700,6 +1988,9 @@ async function runRefreshTelemetry(silent = false) {
     state.telemetry = data.summary;
     state.telemetryError = null;
     renderAll();
+    if (!hadTelemetryBefore && state.view === "heatmap" && state.telemetry) {
+      requestAnimationFrame(animateHeatmapBars);
+    }
     if (!silent) {
       const s = data.summary;
       const coldCount = state.report.skills.filter(
@@ -1719,7 +2010,28 @@ async function runRefreshTelemetry(silent = false) {
   }
 }
 
+function animateHeatmapBars() {
+  if (prefersReducedMotion()) return;
+  const tracks = document.querySelectorAll("#hm-top-bars .hm-bar-track, #hm-agent-bar .agent-share-seg");
+  tracks.forEach((el, idx) => {
+    animateSwap(
+      el,
+      [
+        { transform: "scaleX(0.08)", opacity: 0.4 },
+        { transform: "scaleX(1)", opacity: 1 },
+      ],
+      {
+        duration: 240,
+        delay: Math.min(idx * 14, 140),
+        easing: "cubic-bezier(0.32, 0.72, 0, 1)",
+        fill: "backwards",
+      }
+    );
+  });
+}
+
 function switchView(viewName) {
+  const prevView = state.view;
   state.view = viewName;
   document.querySelectorAll("#nav-views .arc-nav-item").forEach((n) =>
     n.classList.toggle("active", n.dataset.view === viewName)
@@ -1732,6 +2044,18 @@ function switchView(viewName) {
   $("#view-install").hidden = viewName !== "install";
   updateCanvasTitle();
   updateCanvasActions();
+
+  if (prevView !== viewName) {
+    const activeSection = showSkillsPanel ? $("#view-skills") : $(`#view-${viewName}`);
+    animateSwap(
+      activeSection,
+      [
+        { opacity: 0.01, transform: "translate3d(0, 6px, 0)" },
+        { opacity: 1, transform: "translate3d(0, 0, 0)" },
+      ],
+      { duration: 190, easing: "cubic-bezier(0.2, 0, 0, 1)" }
+    );
+  }
 
   if (viewName === "stashed") {
     state.filter = "stashed";
@@ -1751,6 +2075,9 @@ function switchView(viewName) {
     renderSkillsList();
   } else if (viewName === "heatmap") {
     renderHeatmapView();
+    if (prevView !== "heatmap" && state.telemetry) {
+      requestAnimationFrame(animateHeatmapBars);
+    }
     if (!state.telemetry && !state.loadingTelemetry && !state.telemetryError) {
       runRefreshTelemetry(true);
     }
@@ -1761,6 +2088,7 @@ function switchView(viewName) {
     }
   } else if (viewName === "doctor") {
     renderDoctorView();
+    syncAllSlidingPills(true);
   }
 }
 
@@ -1813,6 +2141,11 @@ function showDetectStatus(msg, cls = "") {
   el.textContent = msg;
   el.className = `detect-status ${cls}`.trim();
   el.hidden = false;
+  if (cls === "danger" && !prefersReducedMotion()) {
+    el.classList.remove("is-error-shake");
+    void el.offsetWidth;
+    el.classList.add("is-error-shake");
+  }
 }
 
 function renderBindCandidates(candidates) {
@@ -2688,7 +3021,7 @@ $("#cmd-input").addEventListener("input", (e) => {
   renderCmdList(e.target.value);
 });
 $("#cmd-input").addEventListener("keydown", (e) => {
-  if (e.isComposing || e.keyCode === 229) return;
+  if (e.isComposing || e.keyCode === 229 || !$("#cmd-modal").classList.contains("open")) return;
   if (e.key === "ArrowDown") {
     e.preventDefault();
     moveCmdSelection(1);
@@ -2746,6 +3079,7 @@ $("#status-filters").addEventListener("click", (e) => {
   if (!btn) return;
   document.querySelectorAll("#status-filters .arc-tab").forEach((b) => b.classList.remove("active"));
   btn.classList.add("active");
+  syncSlidingPill($("#status-filters"));
   state.filter = btn.dataset.filter;
   renderSkillsList();
 });
@@ -2755,6 +3089,7 @@ $("#doctor-category-filters").addEventListener("click", (e) => {
   if (!btn) return;
   document.querySelectorAll("#doctor-category-filters .arc-tab").forEach((b) => b.classList.remove("active"));
   btn.classList.add("active");
+  syncSlidingPill($("#doctor-category-filters"));
   state.doctorCategory = btn.dataset.docCat;
   renderDoctorView();
 });
@@ -2772,6 +3107,7 @@ $("#group-mode-toggle").addEventListener("click", (e) => {
   if (!btn) return;
   document.querySelectorAll("#group-mode-toggle .arc-tab").forEach((b) => b.classList.remove("active"));
   btn.classList.add("active");
+  syncSlidingPill($("#group-mode-toggle"));
   state.groupMode = btn.dataset.groupMode;
   renderSkillsList();
 });
@@ -2831,7 +3167,14 @@ $("#btn-batch-clear").addEventListener("click", () => {
   renderSkillsList();
 });
 
-$("#btn-refresh").addEventListener("click", () => loadScan().then(() => showToast("已重新扫描本机技能")));
+$("#btn-refresh").addEventListener("click", () => {
+  animateSwap(
+    $("#btn-refresh svg"),
+    [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
+    { duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+  );
+  loadScan().then(() => showToast("已重新扫描本机技能"));
+});
 $("#btn-heatmap-refresh-top").addEventListener("click", () => runRefreshTelemetry(false));
 $("#btn-doctor-fix-all-top").addEventListener("click", runDoctorFixAll);
 $("#btn-check-updates").addEventListener("click", () => runCheckUpdates(false));
@@ -3034,12 +3377,11 @@ $("#inst-prev-confirm").addEventListener("click", confirmInstallFromPreview);
 $("#inst-risk-ack").addEventListener("change", syncInstallConfirmButton);
 
 $("#toast-undo").addEventListener("click", () => {
-  if (state.lastUndo) {
-    const fn = state.lastUndo;
-    state.lastUndo = null;
-    $("#toast").hidden = true;
-    Promise.resolve(fn()).catch((err) => showToast(`撤销失败：${err?.message ?? err}`));
-  }
+  const toastEl = $("#toast");
+  if (!toastEl.classList.contains("is-visible") || !state.lastUndo) return;
+  const fn = state.lastUndo;
+  hideToast();
+  Promise.resolve(fn()).catch((err) => showToast(`撤销失败：${err?.message ?? err}`));
 });
 
 // Unified delegated global clicks (specific interactive controls MUST be checked before container rows/headers)
@@ -3048,6 +3390,7 @@ document.addEventListener("click", (e) => {
   if (chk) {
     if (chk.checked) state.selected.add(chk.dataset.name);
     else state.selected.delete(chk.dataset.name);
+    chk.closest(".arc-row")?.classList.toggle("is-selected", chk.checked);
     updateBatchDock();
     return;
   }
@@ -3086,8 +3429,10 @@ document.addEventListener("click", (e) => {
   const hmDay = e.target.closest("[data-hm-day]");
   if (hmDay) {
     const clicked = hmDay.dataset.hmDay;
-    state.selectedDay = state.selectedDay === clicked ? null : clicked;
-    renderHeatmapView();
+    const shownDate = $("#hm-day-detail")?.dataset?.dayDate;
+    state.selectedDay = shownDate === clicked ? "" : clicked;
+    if (state.telemetry?.daily) renderHeatmapDayDetail(state.telemetry.daily);
+    else renderHeatmapView();
     return;
   }
 
@@ -3326,21 +3671,54 @@ document.addEventListener("click", (e) => {
     return;
   }
 
+  // In-place DOM accordion toggle (preserves live CSS transitions + inert & aria-expanded semantics!)
   const suiteToggle = e.target.closest("[data-toggle-suite]");
   if (suiteToggle) {
     const key = suiteToggle.dataset.toggleSuite;
-    if (state.expandedSuites.has(key)) state.expandedSuites.delete(key);
-    else state.expandedSuites.add(key);
-    renderSkillsList();
+    const willExpand = !state.expandedSuites.has(key);
+    if (willExpand) state.expandedSuites.add(key);
+    else state.expandedSuites.delete(key);
+    const groupEl = suiteToggle.closest(".suite-group");
+    if (groupEl) {
+      groupEl.classList.toggle("expanded", willExpand);
+      const trigger = groupEl.querySelector(".suite-trigger");
+      if (trigger) trigger.setAttribute("aria-expanded", String(willExpand));
+      const collapse = groupEl.querySelector(":scope > .suite-collapse");
+      if (collapse) {
+        if (!willExpand && collapse.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+        collapse.inert = !willExpand;
+        collapse.setAttribute("aria-hidden", String(!willExpand));
+      }
+    } else {
+      renderSkillsList();
+    }
     return;
   }
 
   const updSuiteToggle = e.target.closest("[data-toggle-update-suite]");
   if (updSuiteToggle) {
     const repo = updSuiteToggle.dataset.toggleUpdateSuite;
-    if (state.expandedUpdateSuites.has(repo)) state.expandedUpdateSuites.delete(repo);
-    else state.expandedUpdateSuites.add(repo);
-    renderUpdatesView();
+    const willExpand = !state.expandedUpdateSuites.has(repo);
+    if (willExpand) state.expandedUpdateSuites.add(repo);
+    else state.expandedUpdateSuites.delete(repo);
+    const groupEl = updSuiteToggle.closest(".suite-group");
+    if (groupEl) {
+      groupEl.classList.toggle("expanded", willExpand);
+      const trigger = groupEl.querySelector(".suite-trigger");
+      if (trigger) trigger.setAttribute("aria-expanded", String(willExpand));
+      const collapse = groupEl.querySelector(":scope > .suite-collapse");
+      if (collapse) {
+        if (!willExpand && collapse.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+        collapse.inert = !willExpand;
+        collapse.setAttribute("aria-hidden", String(!willExpand));
+      }
+    } else {
+      renderUpdatesView();
+    }
     return;
   }
 

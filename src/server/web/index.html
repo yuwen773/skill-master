@@ -9,6 +9,7 @@
 </head>
 <body>
   <div class="arc-shell" id="arc-shell" data-theme="periwinkle">
+    <div class="arc-theme-veil" id="arc-theme-veil" aria-hidden="true"></div>
     <!-- LEFT ARC FROSTED SIDEBAR -->
     <aside class="arc-sidebar">
       <div class="arc-top">
@@ -281,7 +282,11 @@
                 </div>
               </div>
               <div id="hm-calendar-grid" class="hm-calendar-grid"></div>
-              <div id="hm-day-detail" class="hm-day-detail" hidden></div>
+              <div id="hm-day-detail-wrap" class="disclosure-wrap" aria-hidden="true" inert>
+                <div class="disclosure-inner">
+                  <div id="hm-day-detail" class="hm-day-detail"></div>
+                </div>
+              </div>
             </div>
 
             <div class="hm-card">
@@ -396,8 +401,8 @@
     </main>
   </div>
 
-  <!-- Floating Batch Dock -->
-  <div id="batch-dock" class="batch-dock" hidden>
+  <!-- Floating Batch Dock (visibility-transitioned for interruptible enter/exit) -->
+  <div id="batch-dock" class="batch-dock" aria-hidden="true" inert>
     <span class="dock-count" id="batch-count">已选中 0 个技能</span>
     <div class="dock-btns">
       <button type="button" id="btn-batch-stash" class="btn btn-warn btn-sm">批量暂存</button>
@@ -406,8 +411,8 @@
     </div>
   </div>
 
-  <!-- ARC PEEK CENTERED FROSTED DETAIL MODAL -->
-  <div id="peek-modal" class="peek-backdrop">
+  <!-- SKILL DETAIL MODAL -->
+  <div id="peek-modal" class="peek-backdrop" aria-hidden="true" inert>
     <div class="peek-card" role="dialog" aria-modal="true">
       <div class="peek-head">
         <div>
@@ -461,7 +466,7 @@
   </div>
 
   <!-- COMMAND PALETTE -->
-  <div id="cmd-modal" class="cmd-backdrop">
+  <div id="cmd-modal" class="cmd-backdrop" aria-hidden="true" inert>
     <div class="cmd-box">
       <div class="cmd-input-row">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="color:var(--accent)"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
@@ -655,11 +660,12 @@
     </div>
   </dialog>
 
-  <!-- Centered Arc Toast with optional Undo -->
-  <div id="toast" class="toast" hidden>
+  <!-- Centered Arc Toast with optional Undo (visibility-transitioned, GPU lift) -->
+  <div id="toast" class="toast" aria-hidden="true" inert>
     <span id="toast-msg"></span>
     <button type="button" id="toast-undo" class="toast-undo" hidden>撤销</button>
   </div>
+  <div id="sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script src="/app.js"></script>
 </body>
