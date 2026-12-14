@@ -79,7 +79,7 @@ const state = {
   selected: new Set(),
   drawerSkill: null,
   lastUndo: null,
-  theme: "periwinkle",
+  theme: "mist",
   checkingUpdates: false,
   hasFullUpdateCheck: false,
   updateCheckSeq: 0,
@@ -90,6 +90,9 @@ const state = {
   cmdItems: [],
 };
 
+const ICON_CHEVRON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`;
+const ICON_CHECK_CIRCLE = `<span class="inline-status-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg></span>`;
+
 const $ = (sel) => document.querySelector(sel);
 
 function esc(s) {
@@ -98,16 +101,6 @@ function esc(s) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
-}
-
-function makeGlyph(name) {
-  const parts = String(name || "SK")
-    .replace(/[^A-Za-z0-9\u4e00-\u9fff]+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-  return (parts[0] || "SK").slice(0, 2).toUpperCase();
 }
 
 function needsBinding(sk) {
@@ -299,21 +292,78 @@ async function api(url, opts) {
 }
 
 /* ============================================================
-   ARC THEME & FILM GRAIN PERSISTENCE
+   THEME PERSISTENCE & RESPONSIVE DRAWER / INSPECTOR SYNC
    ============================================================ */
+const MOBILE_MQ = window.matchMedia?.("(max-width: 960px)");
+const WIDE_INSPECTOR_MQ = window.matchMedia?.("(min-width: 1600px)");
+const THEME_STORAGE_KEY = "sm.arc.theme.v2";
 let veilRafId = 0;
 
+function isMobileLayout() {
+  return Boolean(MOBILE_MQ?.matches);
+}
+
+function isWideInspectorLayout() {
+  return Boolean(WIDE_INSPECTOR_MQ?.matches);
+}
+
+function syncMobileSidebarState(open = false, { restoreFocus = false } = {}) {
+  const sidebar = $("#arc-sidebar");
+  const scrim = $("#mobile-scrim");
+  const menuBtn = $("#btn-mobile-menu");
+  const canvas = $("#arc-canvas");
+  const topbar = $("#mobile-topbar");
+  const dock = $("#batch-dock");
+  if (!sidebar) return;
+  const wasOpen = sidebar.classList.contains("is-mobile-open");
+
+  if (!isMobileLayout()) {
+    sidebar.classList.remove("is-mobile-open");
+    sidebar.inert = false;
+    sidebar.setAttribute("aria-hidden", "false");
+    scrim?.classList.remove("open");
+    menuBtn?.setAttribute("aria-expanded", "false");
+    if (canvas) canvas.inert = false;
+    if (topbar) topbar.inert = false;
+    if (dock) dock.inert = state.selected.size === 0;
+    return;
+  }
+  if (!open && sidebar.contains(document.activeElement)) {
+    document.activeElement.blur();
+  }
+  sidebar.classList.toggle("is-mobile-open", open);
+  sidebar.inert = !open;
+  sidebar.setAttribute("aria-hidden", String(!open));
+  scrim?.classList.toggle("open", open);
+  menuBtn?.setAttribute("aria-expanded", String(open));
+  if (canvas) canvas.inert = open;
+  if (topbar) topbar.inert = open;
+  if (dock) dock.inert = open || state.selected.size === 0;
+
+  if (open && !wasOpen) {
+    requestAnimationFrame(() => $("#btn-mobile-close")?.focus());
+  } else if (!open && wasOpen && restoreFocus) {
+    requestAnimationFrame(() => menuBtn?.focus());
+  }
+}
+
+function openMobileMenu() {
+  syncMobileSidebarState(true);
+}
+
+function closeMobileMenu(restoreFocus = false) {
+  syncMobileSidebarState(false, { restoreFocus });
+}
+
 function setArcTheme(themeName, persist = true, animate = true) {
-  const valid = ["periwinkle", "sunset", "glacier", "midnight", "ember"];
-  const next = valid.includes(themeName) ? themeName : "periwinkle";
+  const valid = ["mist", "periwinkle", "sunset", "glacier", "midnight", "ember"];
+  const next = valid.includes(themeName) ? themeName : "mist";
   const prev = state.theme;
   const shell = $("#arc-shell");
   const veil = $("#arc-theme-veil");
 
   if (animate && prev !== next && veil && shell && !prefersReducedMotion()) {
     const currentVeilOpacity = Number.parseFloat(getComputedStyle(veil).opacity || "0");
-    // Only capture outgoing gradient when previous fade has settled; if already mid-fade,
-    // keep the outgoing veil fading smoothly into the new target underneath (zero flash!)
     if (currentVeilOpacity <= 0.05) {
       const prevGrad = getComputedStyle(shell).getPropertyValue("--frame-grad").trim();
       if (prevGrad) {
@@ -332,7 +382,9 @@ function setArcTheme(themeName, persist = true, animate = true) {
   document.documentElement.dataset.theme = next;
   shell.dataset.theme = next;
   document.querySelectorAll("#theme-dots .space-dot-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.theme === next);
+    const isActive = b.dataset.theme === next;
+    b.classList.toggle("active", isActive);
+    b.setAttribute("aria-checked", String(isActive));
   });
 
   if (veil && veil.classList.contains("is-fading")) {
@@ -344,25 +396,45 @@ function setArcTheme(themeName, persist = true, animate = true) {
   }
 
   if (persist) {
-    try { localStorage.setItem("sm.arc.theme", next); } catch {}
+    try { localStorage.setItem(THEME_STORAGE_KEY, next); } catch {}
   }
 }
 
 function initPersistedAppearance() {
   try {
-    const savedTheme = localStorage.getItem("sm.arc.theme");
-    if (savedTheme) setArcTheme(savedTheme, false, false);
-  } catch {}
+    const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
+    if (savedTheme) {
+      setArcTheme(savedTheme, false, false);
+    } else {
+      // Preserve opt-in dark preferences from v1; migrate old auto-set light themes to calm silver default
+      const legacyTheme = localStorage.getItem("sm.arc.theme");
+      if (legacyTheme === "midnight" || legacyTheme === "ember") {
+        setArcTheme(legacyTheme, true, false);
+      } else {
+        setArcTheme("mist", false, false);
+      }
+    }
+  } catch {
+    setArcTheme("mist", false, false);
+  }
   const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
   const kbd = $("#cmd-kbd");
   if (kbd) kbd.textContent = isMac ? "⌘K" : "Ctrl K";
+
+  syncMobileSidebarState(false);
+  MOBILE_MQ?.addEventListener?.("change", () => syncMobileSidebarState(false));
+  WIDE_INSPECTOR_MQ?.addEventListener?.("change", () => {
+    const card = $("#peek-modal .peek-card");
+    if (card) card.setAttribute("aria-modal", String(!isWideInspectorLayout()));
+    syncAllSlidingPills(true);
+  });
 
   if (typeof ResizeObserver === "function") {
     const ro = new ResizeObserver(() => {
       syncAllSlidingPills(true);
       updateToastLift();
     });
-    for (const el of [$("#status-filters"), $("#group-mode-toggle"), $("#doctor-category-filters"), $("#batch-dock")]) {
+    for (const el of [$("#arc-canvas"), $("#status-filters"), $("#group-mode-toggle"), $("#doctor-category-filters"), $("#batch-dock")]) {
       if (el) ro.observe(el);
     }
   } else {
@@ -591,7 +663,7 @@ function renderSidebarSuites() {
       const query = key.startsWith("repo:") ? key.slice(5) : label;
       return `
         <button type="button" class="arc-nav-item" data-jump-suite="${esc(key)}" data-jump-query="${esc(query)}">
-          <span class="arc-nav-icon">▸</span>
+          <span class="arc-nav-icon" aria-hidden="true">${ICON_CHEVRON}</span>
           <span class="arc-nav-label">${esc(label)}</span>
           <span class="arc-nav-num">${count}</span>
         </button>
@@ -698,8 +770,9 @@ function updateBatchDock() {
   updateToastLift();
 }
 
-function renderSingleSkillRow(sk) {
+function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
   const selected = state.selected.has(sk.name);
+  const inspecting = state.drawerSkill === sk.name;
   const isChecked = selected ? "checked" : "";
   const isOn =
     state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent);
@@ -713,11 +786,11 @@ function renderSingleSkillRow(sk) {
     ? `<span class="pill warn" title="包含 ${sk.scriptFiles.length} 个可执行脚本，运行时会使用当前工具的终端权限">含脚本·${sk.scriptFiles.length}</span>`
     : "";
 
-  const usageBadge =
+  const usageStat =
     typeof sk.hits30d === "number"
       ? sk.hits30d > 0
-        ? `<span class="pill usage-hot" title="近 30 天实际触发 ${sk.hits30d} 次（${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）">30天 ${sk.hits30d}次</span>`
-        : `<span class="pill usage-cold" title="近 30 天未使用">30天 未用</span>`
+        ? `<span class="row-stat" title="近 30 天实际触发 ${sk.hits30d} 次（${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）">30天 ${sk.hits30d}次</span>`
+        : `<span class="row-stat is-cold" title="近 30 天未使用">30天 未用</span>`
       : "";
 
   const upd = getUpdateFor(sk.name);
@@ -731,11 +804,13 @@ function renderSingleSkillRow(sk) {
       ? `<span class="pill ${sk.defects.some((d) => d.severity === "HIGH") ? "danger" : "warn"}">体检·${sk.defects.length}</span>`
       : "";
 
-  const repoText = sk.source.repo
-    ? `<span class="row-repo">${esc(sk.source.repo)}</span>`
-    : needsBinding(sk)
-      ? `<button type="button" class="btn-link" data-discover-one="${esc(sk.name)}">查找仓库</button>`
-      : `<span class="row-repo">${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</span>`;
+  const repoText = hideRepo
+    ? ""
+    : sk.source.repo
+      ? `<span class="row-repo">${esc(sk.source.repo)}</span>`
+      : needsBinding(sk)
+        ? `<button type="button" class="btn-link" data-discover-one="${esc(sk.name)}">查找仓库</button>`
+        : `<span class="row-repo">${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</span>`;
 
   const agentDots = [
     ...sk.activeAgents.map((a) => {
@@ -749,16 +824,15 @@ function renderSingleSkillRow(sk) {
   ].join("");
 
   return `
-    <div class="arc-row ${isOn ? "" : "is-paused"} ${selected ? "is-selected" : ""}" data-open-drawer="${esc(sk.name)}">
-      <input type="checkbox" class="row-check" data-name="${esc(sk.name)}" ${isChecked} />
-      <div class="row-glyph">${esc(makeGlyph(sk.name))}</div>
+    <div class="arc-row ${isOn ? "" : "is-paused"} ${selected ? "is-selected" : ""} ${inspecting ? "is-inspecting" : ""}" data-open-drawer="${esc(sk.name)}">
+      <input type="checkbox" class="row-check" data-name="${esc(sk.name)}" ${isChecked} aria-label="选择技能 ${esc(sk.name)}" />
       <div class="row-main">
         <div class="row-top">
           <span class="row-name">${esc(sk.name)}</span>
           ${repoText}
           ${triggerBadge}
+          ${usageStat}
           ${capBadge}
-          ${usageBadge}
           ${updBadge}
           ${defectBadge}
         </div>
@@ -767,7 +841,7 @@ function renderSingleSkillRow(sk) {
       <div class="agent-dots-row">${agentDots}</div>
       <div class="skill-actions">
         ${!isOn ? `<span class="row-status-tag">已暂存</span>` : ""}
-        <button type="button" class="arc-switch" role="switch" aria-checked="${isOn}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}" title="${isOn ? "点击暂存（不删文件，随时恢复）" : "点击恢复启用"}"></button>
+        <button type="button" class="arc-switch" role="switch" aria-checked="${isOn}" aria-label="${isOn ? "暂存" : "恢复"} ${esc(sk.name)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}" title="${isOn ? "点击暂存（不删文件，随时恢复）" : "点击恢复启用"}"></button>
       </div>
     </div>
   `;
@@ -776,9 +850,10 @@ function renderSingleSkillRow(sk) {
 function renderSkillsList() {
   const rows = getFilteredSkills();
   const container = $("#skills-list");
+  container.removeAttribute("aria-busy");
   const isStashedView = state.view === "stashed";
   $("#status-filters").hidden = isStashedView;
-  $("#sort-select").hidden = isStashedView;
+  $("#sort-select-wrap").hidden = isStashedView;
   $("#stashed-intro").hidden = !isStashedView;
   $("#list-meta").textContent = `共 ${rows.length} 个技能 · 点击行查看详情`;
 
@@ -853,12 +928,11 @@ function renderSkillsList() {
         <div class="suite-group ${expanded ? "expanded" : ""}">
           <div class="suite-header" data-toggle-suite="${esc(key)}">
             <button type="button" class="suite-head-left suite-trigger" data-toggle-suite="${esc(key)}" aria-expanded="${expanded}" aria-controls="${esc(panelId)}">
-              <span class="suite-chevron" aria-hidden="true">▶</span>
+              <span class="suite-chevron" aria-hidden="true">${ICON_CHEVRON}</span>
               <div>
                 <div class="suite-title">
                   <span>${esc(getSuiteDisplayName(key))}</span>
-                  <span class="pill">${items.length} 个技能</span>
-                  <span class="pill ${onCount > 0 ? "tool-on" : ""}">已启用 ${onCount}/${items.length}</span>
+                  <span class="suite-meta-text">${onCount}/${items.length} 已启用</span>
                   ${updCount > 0 ? `<span class="pill update-ready">${updCount} 可升级</span>` : ""}
                 </div>
               </div>
@@ -870,7 +944,7 @@ function renderSkillsList() {
           </div>
           <div class="suite-collapse" id="${esc(panelId)}" aria-hidden="${!expanded}" ${expanded ? "" : "inert"}>
             <div class="suite-body">
-              ${items.map(renderSingleSkillRow).join("")}
+              ${items.map((sk) => renderSingleSkillRow(sk, { hideRepo: true })).join("")}
             </div>
           </div>
         </div>
@@ -1305,11 +1379,11 @@ function renderUpdatesView() {
         <div class="suite-group ${expanded ? "expanded" : ""}">
           <div class="suite-header" data-toggle-update-suite="${esc(repo)}">
             <button type="button" class="suite-head-left suite-trigger" data-toggle-update-suite="${esc(repo)}" aria-expanded="${expanded}" aria-controls="${esc(panelId)}">
-              <span class="suite-chevron" aria-hidden="true">▶</span>
+              <span class="suite-chevron" aria-hidden="true">${ICON_CHEVRON}</span>
               <div>
                 <div class="suite-title">
                   <span style="font-family:var(--font-mono)">${esc(repo)}</span>
-                  <span class="pill">${items.length} 个技能</span>
+                  <span class="suite-meta-text">${items.length} 个技能</span>
                   ${statusPill}
                   ${trackBadge}
                   ${verBadge}
@@ -1405,7 +1479,7 @@ function renderDoctorView() {
 
   const defsEl = $("#defects-list");
   if (defs.length === 0) {
-    defsEl.innerHTML = `<div class="item-card"><div class="item-card-body"><div class="item-card-title">✅ 当前分类无体检异常</div><p class="item-card-sub">已启用的技能在该维度下全部表现健康。</p></div></div>`;
+    defsEl.innerHTML = `<div class="item-card"><div class="item-card-body"><div class="item-card-title">${ICON_CHECK_CIRCLE}<span>当前分类无体检异常</span></div><p class="item-card-sub">已启用的技能在该维度下全部表现健康。</p></div></div>`;
   } else {
     defsEl.innerHTML = defs
       .map((d) => {
@@ -1474,12 +1548,23 @@ function renderDoctorView() {
 /* ============================================================
    ARC PEEK CENTERED DETAIL MODAL
    ============================================================ */
+function syncInspectingRowHighlight() {
+  document.querySelectorAll("#skills-list .arc-row").forEach((row) => {
+    row.classList.toggle("is-inspecting", Boolean(state.drawerSkill && row.dataset.openDrawer === state.drawerSkill));
+  });
+}
+
 async function openDrawer(skillName) {
   state.drawerSkill = skillName;
   const modal = $("#peek-modal");
+  const card = $("#peek-modal .peek-card");
+  if (card) card.setAttribute("aria-modal", String(!isWideInspectorLayout()));
   modal.inert = false;
   modal.setAttribute("aria-hidden", "false");
   modal.classList.add("open");
+  $("#arc-canvas")?.classList.add("has-inspector");
+  syncInspectingRowHighlight();
+  syncAllSlidingPills(true);
   $("#drawer-name").textContent = skillName;
   $("#drawer-badges").innerHTML = "";
   $("#drawer-desc").textContent = "正在加载技能信息...";
@@ -1646,6 +1731,9 @@ function closeDrawer() {
   modal.classList.remove("open");
   modal.setAttribute("aria-hidden", "true");
   modal.inert = true;
+  $("#arc-canvas")?.classList.remove("has-inspector");
+  syncInspectingRowHighlight();
+  syncAllSlidingPills(true);
 }
 
 /* ============================================================
@@ -1689,7 +1777,8 @@ function renderCmdList(query) {
     { id: "view:doctor", label: "打开「健康体检」排查兼容与格式问题", tag: "体检" },
     { id: "view:install", label: "打开「安装技能」搜索或粘贴 GitHub 链接", tag: "安装" },
     { id: "view:stashed", label: "打开「暂存柜」查看已暂存技能", tag: "暂存" },
-    { id: "theme:periwinkle", label: "切换外观：浅紫（默认浅色）", tag: "外观" },
+    { id: "theme:mist", label: "切换外观：极简银灰（默认浅色）", tag: "外观" },
+    { id: "theme:periwinkle", label: "切换外观：雾蓝紫（浅色）", tag: "外观" },
     { id: "theme:sunset", label: "切换外观：暖桃（浅色）", tag: "外观" },
     { id: "theme:glacier", label: "切换外观：冰青（浅色）", tag: "外观" },
     { id: "theme:midnight", label: "切换外观：深空（暗色）", tag: "外观" },
@@ -2031,6 +2120,7 @@ function animateHeatmapBars() {
 }
 
 function switchView(viewName) {
+  closeMobileMenu();
   const prevView = state.view;
   state.view = viewName;
   document.querySelectorAll("#nav-views .arc-nav-item").forEach((n) =>
@@ -2335,7 +2425,7 @@ async function runBindDetect() {
       bindState.manualEdited = true;
       $("#bind-subpath").value = data.matchedSubpath;
       const where = data.matchedSubpath ? `${data.matchedSubpath}/SKILL.md` : "仓库根目录 (SKILL.md)";
-      showDetectStatus(`✅ 已自动定位到：${data.repo} → ${where}`, "ok");
+      showDetectStatus(`已自动定位到：${data.repo} → ${where}`, "ok");
       if (data.candidates && data.candidates.length > 1) renderBindCandidates(data.candidates);
     } else if (data.reason === "ambiguous") {
       showDetectStatus(`仓库 ${data.repo} 中有 ${data.candidates.length} 个 Skill，请点选下方对应目录：`, "warn");
@@ -2585,7 +2675,7 @@ async function openDiffPreviewModal(skillName, force = false) {
 
     const riskPanel = $("#diff-risk-panel");
     if (!p.risks || p.risks.length === 0) {
-      riskPanel.innerHTML = `<div class="risk-safe-banner">✅ <strong>增量风险审计通过：</strong>本次更新的新增/改动行未发现高危命令、敏感凭据访问或疑似提示词注入。</div>`;
+      riskPanel.innerHTML = `<div class="risk-safe-banner">${ICON_CHECK_CIRCLE}<span><strong>增量风险审计通过：</strong>本次更新的新增/改动行未发现高危命令、敏感凭据访问或疑似提示词注入。</span></div>`;
     } else {
       riskPanel.innerHTML = p.risks
         .map((r) => {
@@ -2729,7 +2819,14 @@ async function runInstallSearch(e) {
   btn.disabled = true;
   btn.textContent = "检索中...";
   warnEl.hidden = true;
-  listEl.innerHTML = `<div class="empty-state">正在查询 skills.sh / SkillHub / GitHub...</div>`;
+  listEl.innerHTML = `
+    <div class="skeleton-cards" role="status" aria-live="polite">
+      <span class="sr-only">正在查询 skills.sh / SkillHub / GitHub，请稍候...</span>
+      <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:180px"></span><span class="sk sk-desc" style="width:68%"></span></div><span class="sk sk-btn"></span></div>
+      <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:150px"></span><span class="sk sk-desc" style="width:55%"></span></div><span class="sk sk-btn"></span></div>
+      <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:210px"></span><span class="sk sk-desc" style="width:72%"></span></div><span class="sk sk-btn"></span></div>
+    </div>
+  `;
   try {
     const data = await api("/api/registry-search", {
       method: "POST",
@@ -2839,7 +2936,7 @@ async function openInstallPreviewModal(repo, skillName) {
               `
             )
             .join("")
-        : `<div class="risk-safe-banner">✅ <strong>防重叠检查通过：</strong>与你当前已安装的技能库无明显同名或功能重叠。</div>`;
+        : `<div class="risk-safe-banner">${ICON_CHECK_CIRCLE}<span><strong>防重叠检查通过：</strong>与你当前已安装的技能库无明显同名或功能重叠。</span></div>`;
 
     const rkEl = $("#inst-prev-risks");
     rkEl.innerHTML =
@@ -2860,7 +2957,7 @@ async function openInstallPreviewModal(repo, skillName) {
               `;
             })
             .join("")
-        : `<div class="risk-safe-banner">✅ <strong>静态增量风险预检通过：</strong>未发现高危命令、敏感凭据引用或可疑脚本模式。</div>`;
+        : `<div class="risk-safe-banner">${ICON_CHECK_CIRCLE}<span><strong>静态增量风险预检通过：</strong>未发现高危命令、敏感凭据引用或可疑脚本模式。</span></div>`;
 
     const lnEl = $("#inst-prev-lints");
     lnEl.innerHTML =
@@ -2974,7 +3071,8 @@ async function runDoctorFixAll() {
 /* ============================================================
    EVENT BINDINGS
    ============================================================ */
-function selectAgentSpace(agent, spaceTheme = null, targetView = "skills") {
+function selectAgentSpace(agent, targetView = "skills") {
+  closeMobileMenu();
   if (state.agent !== agent) {
     state.selected.clear();
     const chkAll = $("#check-all");
@@ -2985,15 +3083,22 @@ function selectAgentSpace(agent, spaceTheme = null, targetView = "skills") {
     t.classList.toggle("active", t.dataset.agent === agent)
   );
   $("#btn-agent-gemini").classList.toggle("active", agent === "gemini");
-  if (spaceTheme) setArcTheme(spaceTheme);
   if (targetView) switchView(targetView);
   else renderSkillsList();
 }
 
 document.querySelectorAll("#fav-agents .fav-tile").forEach((tile) => {
-  tile.addEventListener("click", () => selectAgentSpace(tile.dataset.agent, tile.dataset.spaceTheme));
+  tile.addEventListener("click", () => selectAgentSpace(tile.dataset.agent));
 });
 $("#btn-agent-gemini").addEventListener("click", () => selectAgentSpace("gemini"));
+
+$("#btn-mobile-menu")?.addEventListener("click", openMobileMenu);
+$("#btn-mobile-close")?.addEventListener("click", () => closeMobileMenu(true));
+$("#mobile-scrim")?.addEventListener("click", () => closeMobileMenu(true));
+$("#btn-mobile-cmd")?.addEventListener("click", () => {
+  closeMobileMenu();
+  openCmdPalette();
+});
 
 document.querySelectorAll("#nav-views .arc-nav-item").forEach((btn) => {
   btn.addEventListener("click", () => switchView(btn.dataset.view));
@@ -3067,6 +3172,10 @@ document.addEventListener("keydown", (e) => {
       $("#search-input").value = "";
       state.search = "";
       renderSkillsList();
+      return;
+    }
+    if ($("#arc-sidebar")?.classList.contains("is-mobile-open")) {
+      closeMobileMenu(true);
       return;
     }
     closeCmdPalette();
@@ -3395,13 +3504,24 @@ document.addEventListener("click", (e) => {
     return;
   }
 
+  const quickInst = e.target.closest("[data-quick-install]");
+  if (quickInst) {
+    const kw = quickInst.dataset.quickInstall;
+    const inp = $("#install-search-input");
+    if (inp && kw) {
+      inp.value = kw;
+      $("#install-search-form")?.requestSubmit();
+    }
+    return;
+  }
+
   const resetFiltersBtn = e.target.closest("[data-reset-filters]");
   if (resetFiltersBtn) {
     state.search = "";
     $("#search-input").value = "";
     if (state.view === "stashed") {
       state.filter = "stashed";
-      if (state.agent !== "all") selectAgentSpace("all", null, "stashed");
+      if (state.agent !== "all") selectAgentSpace("all", "stashed");
       else renderSkillsList();
       return;
     }
@@ -3409,7 +3529,7 @@ document.addEventListener("click", (e) => {
     document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
       b.classList.toggle("active", b.dataset.filter === "all")
     );
-    if (state.agent !== "all") selectAgentSpace("all", null, "skills");
+    if (state.agent !== "all") selectAgentSpace("all", "skills");
     else renderSkillsList();
     return;
   }
@@ -3456,7 +3576,7 @@ document.addEventListener("click", (e) => {
         (sk) => getSuiteKey(sk) === key && (sk.activeAgents.includes(state.agent) || sk.stashedAgents.includes(state.agent))
       ).length;
       if (countInSpace < 2) {
-        selectAgentSpace("all", null, null);
+        selectAgentSpace("all", null);
       }
     }
     switchView("skills");

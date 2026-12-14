@@ -1,59 +1,80 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="periwinkle">
+<html lang="zh-CN" data-theme="mist">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Skill Master — 跨 Agent 技能工作台</title>
+  <title>Skill Master · 跨 Agent 技能工作台</title>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="arc-shell" id="arc-shell" data-theme="periwinkle">
+  <div class="arc-shell" id="arc-shell" data-theme="mist">
     <div class="arc-theme-veil" id="arc-theme-veil" aria-hidden="true"></div>
-    <!-- LEFT ARC FROSTED SIDEBAR -->
-    <aside class="arc-sidebar">
+    <div class="mobile-scrim" id="mobile-scrim" aria-hidden="true"></div>
+
+    <!-- MOBILE STICKY HEADER (<= 960px only; desktop hidden) -->
+    <header class="mobile-topbar" id="mobile-topbar">
+      <button type="button" class="icon-btn mobile-menu-btn" id="btn-mobile-menu" aria-label="打开导航菜单" aria-expanded="false" aria-controls="arc-sidebar">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+      </button>
+      <div class="mobile-brand">
+        <img src="/assets/logo.svg" alt="" width="22" height="22" aria-hidden="true" />
+        <span class="mobile-brand-title" id="mobile-page-title">Skill Master</span>
+      </div>
+      <button type="button" class="icon-btn" id="btn-mobile-cmd" aria-label="搜索技能或命令" title="搜索技能或命令">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
+      </button>
+    </header>
+
+    <!-- LEFT SIDEBAR (Desktop persistent rail / Mobile slide-in drawer) -->
+    <aside class="arc-sidebar" id="arc-sidebar">
       <div class="arc-top">
         <div class="arc-brand-row">
           <div class="arc-app-icon">
-            <img src="/assets/logo.svg" alt="Skill Master Logo" width="28" height="28" />
+            <img src="/assets/logo.svg" alt="Skill Master Logo" width="26" height="26" />
           </div>
           <span class="arc-brand-title">Skill Master</span>
         </div>
+        <button type="button" class="icon-btn mobile-close-btn" id="btn-mobile-close" aria-label="关闭导航菜单">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
 
       <div class="arc-sidebar-scroll">
         <button type="button" class="arc-cmd-btn" id="open-cmd" title="快速搜索技能或执行操作">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
           <span>搜索技能或命令...</span>
           <span class="arc-kbd" id="cmd-kbd">Ctrl K</span>
         </button>
 
-        <!-- 2x2 Frosted Agent Space Tiles (all light luminous spaces; dark themes remain opt-in below) -->
+        <!-- 2x2 Agent Space Tiles (calm architectural tiles; respect user's chosen theme) -->
         <div class="fav-grid" id="fav-agents">
-          <button type="button" class="fav-tile active" data-agent="all" data-space-theme="periwinkle">
+          <button type="button" class="fav-tile active" data-agent="all">
             <div class="fav-top">
-              <span class="fav-orb" style="background:linear-gradient(135deg,#5b6ef5,#936df7)">✦</span>
+              <span class="fav-mark" data-mark="all" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+              </span>
               <span class="fav-cnt" id="side-agent-all">0</span>
             </div>
             <span class="fav-name">全部空间</span>
           </button>
-          <button type="button" class="fav-tile" data-agent="claude" data-space-theme="sunset">
+          <button type="button" class="fav-tile" data-agent="claude">
             <div class="fav-top">
-              <span class="fav-orb" style="background:linear-gradient(135deg,#e07855,#c85334)">C</span>
+              <span class="fav-mark" data-mark="claude" aria-hidden="true"><i class="fav-dot" style="background:#d97757"></i></span>
               <span class="fav-cnt" id="side-agent-claude">0</span>
             </div>
             <span class="fav-name">Claude Code</span>
           </button>
-          <button type="button" class="fav-tile" data-agent="codex" data-space-theme="glacier">
+          <button type="button" class="fav-tile" data-agent="codex">
             <div class="fav-top">
-              <span class="fav-orb" style="background:linear-gradient(135deg,#10a37f,#0d8066)">X</span>
+              <span class="fav-mark" data-mark="codex" aria-hidden="true"><i class="fav-dot" style="background:#10a37f"></i></span>
               <span class="fav-cnt" id="side-agent-codex">0</span>
             </div>
             <span class="fav-name">Codex</span>
           </button>
-          <button type="button" class="fav-tile" data-agent="agents" data-space-theme="periwinkle">
+          <button type="button" class="fav-tile" data-agent="agents">
             <div class="fav-top">
-              <span class="fav-orb" style="background:linear-gradient(135deg,#4f64e8,#313c8f)">A</span>
+              <span class="fav-mark" data-mark="agents" aria-hidden="true"><i class="fav-dot" style="background:#4f64e8"></i></span>
               <span class="fav-cnt" id="side-agent-agents">0</span>
             </div>
             <span class="fav-name">Antigravity</span>
@@ -62,7 +83,7 @@
 
         <!-- Secondary Gemini CLI filter: hidden automatically when user has no Gemini CLI skills -->
         <button type="button" class="gemini-sub-btn" id="btn-agent-gemini" data-agent="gemini" hidden>
-          <span class="gemini-dot"></span>
+          <span class="gemini-dot" aria-hidden="true"></span>
           <span style="flex:1;text-align:left">Gemini CLI</span>
           <span class="fav-cnt" id="side-agent-gemini">0</span>
         </button>
@@ -70,35 +91,47 @@
         <div class="arc-divider"></div>
 
         <div class="arc-section-head"><span>工作台</span></div>
-        <nav class="arc-nav-list" id="nav-views">
+        <nav class="arc-nav-list" id="nav-views" aria-label="工作台视图">
           <button type="button" class="arc-nav-item active" data-view="skills">
-            <span class="arc-nav-icon">◫</span>
+            <span class="arc-nav-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>
+            </span>
             <span class="arc-nav-label">技能库</span>
             <span class="arc-nav-num" id="nav-count-skills">0</span>
           </button>
           <button type="button" class="arc-nav-item" data-view="stashed">
-            <span class="arc-nav-icon">◧</span>
+            <span class="arc-nav-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+            </span>
             <span class="arc-nav-label">暂存柜</span>
             <span class="arc-nav-num warn" id="nav-count-stashed" hidden>0</span>
           </button>
           <button type="button" class="arc-nav-item" data-view="heatmap">
-            <span class="arc-nav-icon">▦</span>
+            <span class="arc-nav-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V14"/><path d="M10 20V6"/><path d="M16 20V11"/><path d="M20 20V9"/></svg>
+            </span>
             <span class="arc-nav-label">调用统计</span>
             <span class="arc-nav-num accent" id="nav-count-heatmap" hidden>0</span>
           </button>
           <button type="button" class="arc-nav-item" data-view="updates">
-            <span class="arc-nav-icon">↑</span>
+            <span class="arc-nav-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15 11-3-3-3 3"/><path d="M12 16V8"/></svg>
+            </span>
             <span class="arc-nav-label">更新与回滚</span>
             <span class="arc-nav-dot" id="nav-dot-updates" hidden></span>
             <span class="arc-nav-num accent" id="nav-count-updates" hidden>0</span>
           </button>
           <button type="button" class="arc-nav-item" data-view="doctor">
-            <span class="arc-nav-icon">◎</span>
+            <span class="arc-nav-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 4.5 3 7.7 7 9 4-1.3 7-4.5 7-9V6l-7-3Z"/><path d="m9.5 12 1.8 1.8 3.4-3.6"/></svg>
+            </span>
             <span class="arc-nav-label">健康体检</span>
             <span class="arc-nav-num warn" id="nav-count-defects" hidden>0</span>
           </button>
           <button type="button" class="arc-nav-item" data-view="install">
-            <span class="arc-nav-icon">＋</span>
+            <span class="arc-nav-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>
+            </span>
             <span class="arc-nav-label">安装技能</span>
           </button>
         </nav>
@@ -110,206 +143,234 @@
         </div>
       </div>
 
-      <!-- 5 Space Theme Swatches -->
+      <!-- 6 Theme Swatches: Calm Silver Default + Optional Color & Dark Themes -->
       <div class="arc-bottom">
         <span class="arc-bottom-label">外观</span>
-        <div class="space-dots" id="theme-dots" title="切换界面主题色">
-          <button type="button" class="space-dot-btn active" data-theme="periwinkle" title="浅紫（默认浅色）">
-            <span class="space-swatch" style="background:linear-gradient(135deg,#b5c6ff,#e7c5df)"></span>
+        <div class="space-dots" id="theme-dots" role="radiogroup" aria-label="界面外观主题">
+          <button type="button" class="space-dot-btn active" role="radio" aria-checked="true" data-theme="mist" title="极简银灰（默认浅色）" aria-label="极简银灰（默认浅色）">
+            <span class="space-swatch" style="background:linear-gradient(135deg,#eef0f4,#d5dae3)"></span>
           </button>
-          <button type="button" class="space-dot-btn" data-theme="sunset" title="暖桃（浅色）">
-            <span class="space-swatch" style="background:linear-gradient(135deg,#f8b89a,#e3c7f2)"></span>
+          <button type="button" class="space-dot-btn" role="radio" aria-checked="false" data-theme="periwinkle" title="雾蓝紫（浅色）" aria-label="雾蓝紫（浅色）">
+            <span class="space-swatch" style="background:linear-gradient(135deg,#c2cef7,#e4cde0)"></span>
           </button>
-          <button type="button" class="space-dot-btn" data-theme="glacier" title="冰青（浅色）">
-            <span class="space-swatch" style="background:linear-gradient(135deg,#8fe0cf,#a6caf7)"></span>
+          <button type="button" class="space-dot-btn" role="radio" aria-checked="false" data-theme="sunset" title="暖桃（浅色）" aria-label="暖桃（浅色）">
+            <span class="space-swatch" style="background:linear-gradient(135deg,#f4c3aa,#e2cce9)"></span>
           </button>
-          <button type="button" class="space-dot-btn" data-theme="midnight" title="深空（暗色）">
+          <button type="button" class="space-dot-btn" role="radio" aria-checked="false" data-theme="glacier" title="冰青（浅色）" aria-label="冰青（浅色）">
+            <span class="space-swatch" style="background:linear-gradient(135deg,#9fdccf,#b4d0f3)"></span>
+          </button>
+          <button type="button" class="space-dot-btn" role="radio" aria-checked="false" data-theme="midnight" title="深空（暗色）" aria-label="深空（暗色）">
             <span class="space-swatch" style="background:linear-gradient(135deg,#2b356b,#131624)"></span>
           </button>
-          <button type="button" class="space-dot-btn" data-theme="ember" title="余烬（暗色）">
+          <button type="button" class="space-dot-btn" role="radio" aria-checked="false" data-theme="ember" title="余烬（暗色）" aria-label="余烬（暗色）">
             <span class="space-swatch" style="background:linear-gradient(135deg,#663136,#16151d)"></span>
           </button>
         </div>
       </div>
     </aside>
 
-    <!-- RIGHT FLOATING CANVAS -->
-    <main class="arc-canvas">
+    <!-- RIGHT FLOATING WORKBENCH CANVAS -->
+    <main class="arc-canvas" id="arc-canvas">
       <header class="canvas-bar">
-        <div class="canvas-title-wrap">
-          <h1 class="canvas-h1" id="page-title">全部空间</h1>
-          <div class="canvas-meta">
-            <button type="button" class="meta-link" id="meta-goto-active" style="color:var(--muted)"><strong id="meta-active" style="color:var(--ink)">-</strong> 已启用</button>
-            <span class="meta-sep">·</span>
-            <button type="button" class="meta-link" id="meta-goto-stashed"><strong id="meta-stashed" style="color:inherit">-</strong> 已暂存</button>
-            <span class="meta-sep">·</span>
-            <button type="button" class="meta-link" id="meta-goto-updates" style="color:var(--muted)">已关联 <strong id="meta-tracked" style="color:var(--ink)">-</strong></button>
-            <span class="meta-sep">·</span>
-            <button type="button" class="meta-link" id="meta-goto-doctor" style="color:var(--muted)">体检 <strong id="meta-health" style="color:var(--ink)">-</strong></button>
+        <div class="canvas-inner canvas-bar-inner">
+          <div class="canvas-title-wrap">
+            <h1 class="canvas-h1" id="page-title">全部空间</h1>
+            <div class="canvas-meta">
+              <button type="button" class="meta-link" id="meta-goto-active"><strong id="meta-active">-</strong> 已启用</button>
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <button type="button" class="meta-link" id="meta-goto-stashed"><strong id="meta-stashed">-</strong> 已暂存</button>
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <button type="button" class="meta-link" id="meta-goto-updates">已关联 <strong id="meta-tracked">-</strong></button>
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <button type="button" class="meta-link" id="meta-goto-doctor">体检 <strong id="meta-health">-</strong></button>
+            </div>
           </div>
-        </div>
-        <div class="canvas-actions">
-          <button type="button" id="btn-discover-batch" class="pill-btn" hidden>查找仓库 (0)</button>
-          <button type="button" id="btn-heatmap-refresh-top" class="pill-btn primary" hidden>刷新 30 天日志</button>
-          <button type="button" id="btn-doctor-fix-all-top" class="pill-btn primary" hidden>一键修复全部</button>
-          <button type="button" id="btn-update-all-top" class="pill-btn primary" hidden>全部升级</button>
-          <button type="button" id="btn-check-updates" class="pill-btn primary">
-            <span id="btn-check-text">检查更新</span>
-          </button>
-          <button type="button" id="btn-refresh" class="icon-btn" title="重新扫描本机技能目录" aria-label="重新扫描本机技能目录">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
-          </button>
+          <div class="canvas-actions">
+            <button type="button" id="btn-discover-batch" class="pill-btn" hidden>查找仓库 (0)</button>
+            <button type="button" id="btn-heatmap-refresh-top" class="pill-btn primary" hidden>刷新 30 天日志</button>
+            <button type="button" id="btn-doctor-fix-all-top" class="pill-btn primary" hidden>一键修复全部</button>
+            <button type="button" id="btn-update-all-top" class="pill-btn primary" hidden>全部升级</button>
+            <button type="button" id="btn-check-updates" class="pill-btn primary">
+              <span id="btn-check-text">检查更新</span>
+            </button>
+            <button type="button" id="btn-refresh" class="icon-btn" title="重新扫描本机技能目录" aria-label="重新扫描本机技能目录">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            </button>
+          </div>
         </div>
       </header>
 
       <!-- View 1: Skills Library & Stash Vault -->
       <section id="view-skills" class="view-section">
         <div class="canvas-subbar" id="skills-subbar">
-          <div class="arc-tabs" id="status-filters">
-            <button type="button" class="arc-tab active" data-filter="all">全部</button>
-            <button type="button" class="arc-tab" data-filter="active">已启用</button>
-            <button type="button" class="arc-tab" data-filter="stashed">已暂存</button>
-            <button type="button" class="arc-tab" data-filter="auto">自动触发</button>
-            <button type="button" class="arc-tab" data-filter="slash-only">仅 /命令</button>
-            <button type="button" class="arc-tab" data-filter="cold" hidden>30天未用</button>
-            <button type="button" class="arc-tab" data-filter="untracked" hidden>未关联仓库</button>
-          </div>
-          <div class="subbar-right">
-            <div class="inline-search">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="color:var(--muted)"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="search-input" type="search" placeholder="筛选当前列表 (按 / 聚焦)..." />
+          <div class="canvas-inner canvas-subbar-inner">
+            <div class="arc-tabs" id="status-filters">
+              <button type="button" class="arc-tab active" data-filter="all">全部</button>
+              <button type="button" class="arc-tab" data-filter="active">已启用</button>
+              <button type="button" class="arc-tab" data-filter="stashed">已暂存</button>
+              <button type="button" class="arc-tab" data-filter="auto">自动触发</button>
+              <button type="button" class="arc-tab" data-filter="slash-only">仅 /命令</button>
+              <button type="button" class="arc-tab" data-filter="cold" hidden>30天未用</button>
+              <button type="button" class="arc-tab" data-filter="untracked" hidden>未关联仓库</button>
             </div>
-            <select id="sort-select" class="select-input" title="排序方式">
-              <option value="active-first">已启用优先</option>
-              <option value="stashed-first">已暂存优先</option>
-              <option value="hits-desc">30天调用高→低</option>
-              <option value="hits-asc">30天调用低→高</option>
-              <option value="name">名称 A-Z</option>
-            </select>
-            <div class="arc-tabs" id="group-mode-toggle">
-              <button type="button" class="arc-tab active" data-group-mode="suite">按套件</button>
-              <button type="button" class="arc-tab" data-group-mode="flat">平铺</button>
+            <div class="subbar-right">
+              <div class="inline-search">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
+                <input id="search-input" type="search" placeholder="筛选当前列表 (按 / 聚焦)..." aria-label="筛选当前技能列表" />
+              </div>
+              <div class="select-wrap" id="sort-select-wrap">
+                <select id="sort-select" class="select-input" title="排序方式" aria-label="排序方式">
+                  <option value="active-first">已启用优先</option>
+                  <option value="stashed-first">已暂存优先</option>
+                  <option value="hits-desc">30天调用高→低</option>
+                  <option value="hits-asc">30天调用低→高</option>
+                  <option value="name">名称 A-Z</option>
+                </select>
+                <svg class="select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </div>
+              <div class="arc-tabs" id="group-mode-toggle">
+                <button type="button" class="arc-tab active" data-group-mode="suite">按套件</button>
+                <button type="button" class="arc-tab" data-group-mode="flat">平铺</button>
+              </div>
             </div>
           </div>
         </div>
 
         <div class="canvas-body">
-          <div id="stashed-intro" class="whisper-strip" hidden>
-            <div class="whisper-left">
-              <span class="whisper-badge">暂存柜</span>
-              <span>已暂存的技能不会参与模型触发，所有文件完好保留在本机，点击开关即可原样恢复。</span>
+          <div class="canvas-inner canvas-body-inner">
+            <div id="stashed-intro" class="view-lead" hidden>
+              已暂存的技能不参与模型触发，所有文件完好保留在本机，点击开关即可原样恢复。
+            </div>
+
+            <div id="whisper-strip" class="whisper-strip" hidden>
+              <div class="whisper-left" id="whisper-text"></div>
+              <button type="button" class="pill-btn btn-sm" id="whisper-action">查看</button>
+            </div>
+
+            <div class="list-header">
+              <label class="select-all-wrap">
+                <input type="checkbox" id="check-all" />
+                <span>全选当前列表</span>
+              </label>
+              <div class="list-header-right">
+                <button type="button" id="btn-stash-all-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部未用</button>
+                <button type="button" id="btn-restore-all-stashed" class="btn btn-ok btn-sm" hidden>一键恢复全部已暂存</button>
+                <span class="list-meta" id="list-meta">正在扫描本机技能...</span>
+              </div>
+            </div>
+
+            <!-- Initial Layout-Matched Skeleton Loader (replaced automatically on first scan) -->
+            <div id="skills-list" class="skill-rows" aria-busy="true">
+              <div class="skeleton-list" aria-hidden="true">
+                <div class="skeleton-row"><span class="sk sk-chk"></span><div class="sk-col"><span class="sk sk-title" style="width:180px"></span><span class="sk sk-desc" style="width:68%"></span></div><span class="sk sk-pill"></span><span class="sk sk-sw"></span></div>
+                <div class="skeleton-row"><span class="sk sk-chk"></span><div class="sk-col"><span class="sk sk-title" style="width:140px"></span><span class="sk sk-desc" style="width:54%"></span></div><span class="sk sk-pill"></span><span class="sk sk-sw"></span></div>
+                <div class="skeleton-row"><span class="sk sk-chk"></span><div class="sk-col"><span class="sk sk-title" style="width:210px"></span><span class="sk sk-desc" style="width:72%"></span></div><span class="sk sk-pill"></span><span class="sk sk-sw"></span></div>
+                <div class="skeleton-row"><span class="sk sk-chk"></span><div class="sk-col"><span class="sk sk-title" style="width:155px"></span><span class="sk sk-desc" style="width:60%"></span></div><span class="sk sk-pill"></span><span class="sk sk-sw"></span></div>
+                <div class="skeleton-row"><span class="sk sk-chk"></span><div class="sk-col"><span class="sk sk-title" style="width:170px"></span><span class="sk sk-desc" style="width:48%"></span></div><span class="sk sk-pill"></span><span class="sk sk-sw"></span></div>
+                <div class="skeleton-row"><span class="sk sk-chk"></span><div class="sk-col"><span class="sk sk-title" style="width:195px"></span><span class="sk sk-desc" style="width:64%"></span></div><span class="sk sk-pill"></span><span class="sk sk-sw"></span></div>
+              </div>
             </div>
           </div>
-
-          <div id="whisper-strip" class="whisper-strip" hidden>
-            <div class="whisper-left" id="whisper-text"></div>
-            <button type="button" class="pill-btn btn-sm" id="whisper-action">查看</button>
-          </div>
-
-          <div class="list-header">
-            <label class="select-all-wrap">
-              <input type="checkbox" id="check-all" />
-              <span>全选当前列表</span>
-            </label>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <button type="button" id="btn-stash-all-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部未用</button>
-              <button type="button" id="btn-restore-all-stashed" class="btn btn-ok btn-sm" hidden>一键恢复全部已暂存</button>
-              <span class="list-meta" id="list-meta">点击任意技能行查看详情</span>
-            </div>
-          </div>
-
-          <div id="skills-list" class="skill-rows"></div>
         </div>
       </section>
 
       <!-- View 2: 30-Day Local Usage Heatmap Dashboard -->
       <section id="view-heatmap" class="view-section" hidden>
         <div class="canvas-body">
-          <div class="banner-card">
-            <div>
-              <h3>近 30 天本地调用统计（零数据上传）</h3>
-              <p id="heatmap-banner-desc">仅解析本机 Claude Code、Codex 与 Antigravity 会话日志（自动过滤系统噪音、增量缓存秒开），帮你一眼分辨常用核心技能与长期吃灰技能。</p>
-            </div>
-          </div>
+          <div class="canvas-inner canvas-body-inner">
+            <p class="view-lead" id="heatmap-banner-desc">
+              纯本地解析近 30 天 Claude Code、Codex 与 Antigravity 会话日志，零数据上传，增量缓存秒开。
+            </p>
 
-          <div id="heatmap-loading" class="discover-loading" hidden>
-            <div class="discover-spinner"></div>
-            <div>
-              <strong>正在扫描本机近 30 天会话日志...</strong>
-              <p class="modal-sub" style="margin:4px 0 0">完全在本地计算，首次约需数秒，之后使用增量缓存瞬间打开。</p>
-            </div>
-          </div>
-
-          <div id="heatmap-empty" class="empty-state" hidden>
-            近 30 天暂未在本机会话日志中发现技能调用记录。
-          </div>
-
-          <div id="heatmap-dashboard" style="display:flex;flex-direction:column;gap:14px" hidden>
-            <div class="heatmap-hero">
-              <div class="hm-metric">
-                <div class="hm-metric-label">近 30 天总触发</div>
-                <div class="hm-metric-num" id="hm-total-hits">0</div>
-                <div class="hm-metric-sub" id="hm-updated-at">-</div>
+            <div id="heatmap-loading" class="skeleton-dashboard" role="status" aria-live="polite" hidden>
+              <span class="sr-only">正在扫描本机近 30 天会话日志，请稍候...</span>
+              <div class="heatmap-hero">
+                <div class="hm-metric"><span class="sk sk-desc" style="width:72px"></span><span class="sk sk-num"></span><span class="sk sk-desc" style="width:110px"></span></div>
+                <div class="hm-metric"><span class="sk sk-desc" style="width:68px"></span><span class="sk sk-num"></span><span class="sk sk-desc" style="width:120px"></span></div>
+                <div class="hm-metric"><span class="sk sk-desc" style="width:96px"></span><span class="sk sk-num"></span><span class="sk sk-desc" style="width:104px"></span></div>
+                <div class="hm-metric"><span class="sk sk-desc" style="width:84px"></span><span class="sk sk-bar-full"></span><span class="sk sk-desc" style="width:130px"></span></div>
               </div>
-              <div class="hm-metric">
-                <div class="hm-metric-label">技能利用率</div>
-                <div class="hm-metric-num" id="hm-util-rate">-</div>
-                <div class="hm-metric-sub" id="hm-util-sub">-</div>
-              </div>
-              <div class="hm-metric">
-                <div class="hm-metric-label">30 天未用（已启用）</div>
-                <div class="hm-metric-num" id="hm-cold-count" style="color:var(--warn)">0</div>
-                <div class="hm-metric-sub">可一键暂存减少干扰</div>
-              </div>
-              <div class="hm-metric">
-                <div class="hm-metric-label">各工具调用占比</div>
-                <div class="agent-share-bar" id="hm-agent-bar"></div>
-                <div class="hm-metric-sub" id="hm-agent-legend" style="margin-top:8px">-</div>
-              </div>
-            </div>
-
-            <div class="hm-card">
-              <div class="hm-card-head">
-                <h3>近 30 天每日调用密度（点击任意日期查看明细，再点取消）</h3>
-                <div class="hm-legend">
-                  <span>少</span>
-                  <span class="hm-legend-sq" style="background:var(--heat-0)"></span>
-                  <span class="hm-legend-sq" style="background:var(--heat-1)"></span>
-                  <span class="hm-legend-sq" style="background:var(--heat-2)"></span>
-                  <span class="hm-legend-sq" style="background:var(--heat-3)"></span>
-                  <span class="hm-legend-sq" style="background:var(--heat-4)"></span>
-                  <span>多</span>
-                </div>
-              </div>
-              <div id="hm-calendar-grid" class="hm-calendar-grid"></div>
-              <div id="hm-day-detail-wrap" class="disclosure-wrap" aria-hidden="true" inert>
-                <div class="disclosure-inner">
-                  <div id="hm-day-detail" class="hm-day-detail"></div>
+              <div class="hm-card">
+                <span class="sk sk-title" style="width:220px;margin-bottom:14px"></span>
+                <div class="sk-cal-grid">
+                  <span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span>
+                  <span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span>
+                  <span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span><span class="sk sk-cal-cell"></span>
                 </div>
               </div>
             </div>
 
-            <div class="hm-card">
-              <div class="hm-card-head">
-                <h3>高频技能 Top 15（按工具分色 · 点击查看详情）</h3>
-                <div class="hm-legend" style="gap:10px">
-                  <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:8px;height:8px;border-radius:50%;background:#d97757;display:inline-block"></i>Claude</span>
-                  <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:8px;height:8px;border-radius:50%;background:#10a37f;display:inline-block"></i>Codex</span>
-                  <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:8px;height:8px;border-radius:50%;background:#5b6ef5;display:inline-block"></i>Antigravity</span>
-                </div>
-              </div>
-              <div id="hm-top-bars" class="hm-bars"></div>
+            <div id="heatmap-empty" class="empty-state" hidden>
+              近 30 天暂未在本机会话日志中发现技能调用记录。
             </div>
 
-            <div class="hm-card">
-              <div class="hm-card-head">
-                <div>
-                  <h3>30 天未使用的已启用技能（可暂存减噪）</h3>
-                  <div class="list-meta" style="margin-top:2px">减少闲置自动触发技能可提升模型匹配准确率，暂存不删文件、随时恢复。</div>
+            <div id="heatmap-dashboard" class="dashboard-stack" hidden>
+              <div class="heatmap-hero">
+                <div class="hm-metric">
+                  <div class="hm-metric-label">近 30 天总触发</div>
+                  <div class="hm-metric-num" id="hm-total-hits">0</div>
+                  <div class="hm-metric-sub" id="hm-updated-at">-</div>
                 </div>
-                <button type="button" id="btn-hm-stash-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部未用</button>
+                <div class="hm-metric">
+                  <div class="hm-metric-label">技能利用率</div>
+                  <div class="hm-metric-num" id="hm-util-rate">-</div>
+                  <div class="hm-metric-sub" id="hm-util-sub">-</div>
+                </div>
+                <div class="hm-metric">
+                  <div class="hm-metric-label">30 天未用（已启用）</div>
+                  <div class="hm-metric-num" id="hm-cold-count" style="color:var(--warn)">0</div>
+                  <div class="hm-metric-sub">可一键暂存减少干扰</div>
+                </div>
+                <div class="hm-metric">
+                  <div class="hm-metric-label">各工具调用占比</div>
+                  <div class="agent-share-bar" id="hm-agent-bar"></div>
+                  <div class="hm-metric-sub" id="hm-agent-legend" style="margin-top:8px">-</div>
+                </div>
               </div>
-              <div id="hm-cold-list" class="hm-cold-grid"></div>
+
+              <div class="hm-card">
+                <div class="hm-card-head">
+                  <h3>近 30 天每日调用密度（点击任意日期查看明细）</h3>
+                  <div class="hm-legend">
+                    <span>少</span>
+                    <span class="hm-legend-sq" style="background:var(--heat-0)"></span>
+                    <span class="hm-legend-sq" style="background:var(--heat-1)"></span>
+                    <span class="hm-legend-sq" style="background:var(--heat-2)"></span>
+                    <span class="hm-legend-sq" style="background:var(--heat-3)"></span>
+                    <span class="hm-legend-sq" style="background:var(--heat-4)"></span>
+                    <span>多</span>
+                  </div>
+                </div>
+                <div id="hm-calendar-grid" class="hm-calendar-grid"></div>
+                <div id="hm-day-detail-wrap" class="disclosure-wrap" aria-hidden="true" inert>
+                  <div class="disclosure-inner">
+                    <div id="hm-day-detail" class="hm-day-detail"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="hm-card">
+                <div class="hm-card-head">
+                  <h3>高频技能 Top 15（点击查看详情）</h3>
+                  <div class="hm-legend" style="gap:10px">
+                    <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:7px;height:7px;border-radius:50%;background:#d97757;display:inline-block"></i>Claude</span>
+                    <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:7px;height:7px;border-radius:50%;background:#10a37f;display:inline-block"></i>Codex</span>
+                    <span style="display:inline-flex;align-items:center;gap:4px"><i style="width:7px;height:7px;border-radius:50%;background:#4f64e8;display:inline-block"></i>Antigravity</span>
+                  </div>
+                </div>
+                <div id="hm-top-bars" class="hm-bars"></div>
+              </div>
+
+              <div class="hm-card">
+                <div class="hm-card-head">
+                  <div>
+                    <h3>30 天未使用的已启用技能</h3>
+                    <div class="list-meta" style="margin-top:2px">减少闲置自动触发技能可提升模型匹配准确率，暂存不删文件、随时恢复。</div>
+                  </div>
+                  <button type="button" id="btn-hm-stash-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部未用</button>
+                </div>
+                <div id="hm-cold-list" class="hm-cold-grid"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -318,29 +379,27 @@
       <!-- View 3: Updates & Rollback Center -->
       <section id="view-updates" class="view-section" hidden>
         <div class="canvas-body">
-          <div class="banner-card" id="updates-banner">
-            <div>
-              <h3>更新与回滚中心（正式版优先）</h3>
-              <p>有正式 Release 默认对齐最新正式版，否则自动追踪 main 分支。升级前可先查看文件变更与风险提示，写入前自动备份旧版并保留本地私有配置。</p>
-            </div>
-          </div>
+          <div class="canvas-inner canvas-body-inner">
+            <p class="view-lead" id="updates-banner">
+              有正式 Release 默认对齐最新正式版，否则追踪 main 分支；升级前支持文件变更与风险预览，并自动保存回滚快照。
+            </p>
 
-          <div id="updates-loading" class="discover-loading" hidden>
-            <div class="discover-spinner"></div>
-            <div>
-              <strong>正在检查所有已关联技能的远端版本...</strong>
-              <p class="modal-sub" style="margin:4px 0 0">不会修改技能工作区文件（Git 克隆目录会同步远端引用）。</p>
+            <div id="updates-loading" class="skeleton-cards" role="status" aria-live="polite" hidden>
+              <span class="sr-only">正在检查远端版本，请稍候...</span>
+              <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:210px"></span><span class="sk sk-desc" style="width:62%"></span></div><span class="sk sk-btn"></span></div>
+              <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:170px"></span><span class="sk sk-desc" style="width:52%"></span></div><span class="sk sk-btn"></span></div>
+              <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:240px"></span><span class="sk sk-desc" style="width:70%"></span></div><span class="sk sk-btn"></span></div>
             </div>
-          </div>
 
-          <div id="updates-list" class="update-cards"></div>
+            <div id="updates-list" class="update-cards"></div>
 
-          <div id="snapshots-section" class="snapshots-section">
-            <div class="section-bar">
-              <h3 class="group-heading" style="margin:0;padding:0">回滚快照历史（每次升级/回滚前自动保存）</h3>
-              <span class="list-meta" id="snapshots-meta">共 0 条快照</span>
+            <div id="snapshots-section" class="snapshots-section">
+              <div class="section-bar">
+                <h3 class="group-heading" style="margin:0;padding:0">回滚快照历史</h3>
+                <span class="list-meta" id="snapshots-meta">共 0 条快照</span>
+              </div>
+              <div id="snapshots-list" class="doctor-cards"></div>
             </div>
-            <div id="snapshots-list" class="doctor-cards"></div>
           </div>
         </div>
       </section>
@@ -348,28 +407,27 @@
       <!-- View 4: Health Doctor -->
       <section id="view-doctor" class="view-section" hidden>
         <div class="canvas-body">
-          <div class="banner-card" id="health-banner">
-            <div>
-              <h3>本机技能健康体检</h3>
-              <p>自动排查路径失效、跨工具兼容差异（如 Codex 忽略安全开关 / Gemini 目录深度限制）、编码格式静默失败与过长说明书。</p>
-            </div>
-          </div>
+          <div class="canvas-inner canvas-body-inner">
+            <p class="view-lead" id="health-banner">
+              自动排查路径失效、跨工具兼容差异、编码静默失败与过长说明书，安全格式问题支持一键修复。
+            </p>
 
-          <div class="section-bar">
-            <h3 class="group-heading" style="margin:0;padding:0">体检发现</h3>
-            <div class="arc-tabs" id="doctor-category-filters">
-              <button type="button" class="arc-tab active" data-doc-cat="all">全部</button>
-              <button type="button" class="arc-tab" data-doc-cat="runtime">运行时</button>
-              <button type="button" class="arc-tab" data-doc-cat="portability">跨工具兼容</button>
-              <button type="button" class="arc-tab" data-doc-cat="silent-failure">静默失败</button>
-              <button type="button" class="arc-tab" data-doc-cat="routing">触发与篇幅</button>
+            <div class="section-bar">
+              <h3 class="group-heading" style="margin:0;padding:0">体检发现</h3>
+              <div class="arc-tabs" id="doctor-category-filters">
+                <button type="button" class="arc-tab active" data-doc-cat="all">全部</button>
+                <button type="button" class="arc-tab" data-doc-cat="runtime">运行时</button>
+                <button type="button" class="arc-tab" data-doc-cat="portability">跨工具兼容</button>
+                <button type="button" class="arc-tab" data-doc-cat="silent-failure">静默失败</button>
+                <button type="button" class="arc-tab" data-doc-cat="routing">触发与篇幅</button>
+              </div>
             </div>
-          </div>
-          <div id="defects-list" class="doctor-cards"></div>
+            <div id="defects-list" class="doctor-cards"></div>
 
-          <div id="diffs-section">
-            <h3 class="group-heading" style="padding:0">多个 AI 工具里重复安装的技能</h3>
-            <div id="diffs-list" class="doctor-cards"></div>
+            <div id="diffs-section">
+              <h3 class="group-heading" style="padding:0">多个 AI 工具里重复安装的技能</h3>
+              <div id="diffs-list" class="doctor-cards"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -377,24 +435,34 @@
       <!-- View 5: Restrained Precision Install -->
       <section id="view-install" class="view-section" hidden>
         <div class="canvas-body">
-          <div class="banner-card">
-            <div>
-              <h3>安装新技能（先预检，再共享安装）</h3>
-              <p>支持搜索 <code>skills.sh</code> / <code>SkillHub</code> 或直接粘贴 GitHub 链接。安装前强制完成<strong>本地重叠预警 + 风险扫描 + 说明书预览</strong>，确认后以单份源文件共享给所选 AI 工具并自动开启更新追踪。</p>
-            </div>
-          </div>
+          <div class="canvas-inner canvas-body-inner">
+            <p class="view-lead">
+              搜索 <code>skills.sh</code> / <code>SkillHub</code> 或直接粘贴 GitHub 链接。安装前完成本地重叠与风险预检，单份源文件共享给所选 AI 工具。
+            </p>
 
-          <form id="install-search-form" class="controls-bar">
-            <div class="search-box" style="flex:1">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--muted)"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="install-search-input" type="search" placeholder="输入关键词（如 pdf、code-review）或粘贴 GitHub 仓库链接..." />
-            </div>
-            <button type="submit" id="install-search-btn" class="btn btn-primary">搜索技能</button>
-          </form>
+            <form id="install-search-form" class="controls-bar">
+              <div class="search-box" style="flex:1">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
+                <input id="install-search-input" type="search" placeholder="输入关键词（如 pdf、code-review）或粘贴 GitHub 仓库链接..." aria-label="搜索技能关键词或 GitHub 链接" />
+              </div>
+              <button type="submit" id="install-search-btn" class="btn btn-primary">搜索技能</button>
+            </form>
 
-          <div id="install-search-warnings" class="detect-status warn" hidden></div>
-          <div id="install-search-results" class="doctor-cards">
-            <div class="empty-state">输入需要的工作流关键词，或直接粘贴 GitHub 仓库链接。每个候选在安装前都会经过本地重叠与风险预检。</div>
+            <div id="install-search-warnings" class="detect-status warn" hidden></div>
+            <div id="install-search-results" class="doctor-cards">
+              <div class="empty-state empty-state-install">
+                <p class="empty-state-title">输入工作流关键词，或直接粘贴 GitHub 仓库链接</p>
+                <p class="empty-state-sub">每个候选在写入本机前都会经过本地重叠检查、风险扫描与说明书预览。</p>
+                <div class="quick-search-chips">
+                  <button type="button" class="quick-chip" data-quick-install="code-review">code-review</button>
+                  <button type="button" class="quick-chip" data-quick-install="pdf">pdf</button>
+                  <button type="button" class="quick-chip" data-quick-install="frontend">frontend</button>
+                  <button type="button" class="quick-chip" data-quick-install="playwright">playwright</button>
+                  <button type="button" class="quick-chip" data-quick-install="git">git</button>
+                  <button type="button" class="quick-chip" data-quick-install="mcp">mcp</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -411,11 +479,11 @@
     </div>
   </div>
 
-  <!-- SKILL DETAIL MODAL -->
+  <!-- SKILL DETAIL SHEET (Right-docked Inspector on >= 1600px QHD / Centered Modal on < 1600px) -->
   <div id="peek-modal" class="peek-backdrop" aria-hidden="true" inert>
-    <div class="peek-card" role="dialog" aria-modal="true">
+    <div class="peek-card" role="dialog" aria-modal="true" aria-labelledby="drawer-name">
       <div class="peek-head">
-        <div>
+        <div style="min-width:0">
           <h2 id="drawer-name">-</h2>
           <div id="drawer-badges" class="drawer-badges"></div>
         </div>
@@ -467,9 +535,9 @@
 
   <!-- COMMAND PALETTE -->
   <div id="cmd-modal" class="cmd-backdrop" aria-hidden="true" inert>
-    <div class="cmd-box">
+    <div class="cmd-box" role="dialog" aria-modal="true" aria-label="快捷命令面板">
       <div class="cmd-input-row">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="color:var(--accent)"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
         <input id="cmd-input" type="text" placeholder="搜索技能打开详情，或输入命令（↑↓ 选择，Enter 执行）..." />
       </div>
       <div class="cmd-list" id="cmd-list"></div>
@@ -526,19 +594,19 @@
     <div class="discover-modal-wrap">
       <div class="modal-head-row">
         <h3>批量查找 GitHub 仓库</h3>
-        <button type="button" id="discover-close-x" class="icon-btn" title="关闭">✕</button>
+        <button type="button" id="discover-close-x" class="icon-btn" title="关闭" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
       <p class="modal-sub">
         自动查询本地线索、<code>skills.sh</code>、<code>SkillHub</code> 与 GitHub 并核对 <code>SKILL.md</code> 相似度。
         <strong>查找阶段纯只读，仅你勾选并点「确认关联已选」才会保存。</strong>
       </p>
 
-      <div id="discover-loading" class="discover-loading" hidden>
-        <div class="discover-spinner"></div>
-        <div>
-          <strong id="discover-loading-title">正在多源查找并核对 SKILL.md...</strong>
-          <p class="modal-sub" style="margin:4px 0 0">通常需要 3–10 秒，不会修改任何本地文件。</p>
-        </div>
+      <div id="discover-loading" class="skeleton-modal-load" hidden>
+        <strong id="discover-loading-title" class="sk-load-label">正在多源查找并核对 SKILL.md...</strong>
+        <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:190px"></span><span class="sk sk-desc" style="width:74%"></span></div></div>
+        <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:160px"></span><span class="sk sk-desc" style="width:62%"></span></div></div>
       </div>
 
       <div id="discover-summary" class="discover-summary" hidden></div>
@@ -562,15 +630,15 @@
           <h3 id="diff-title">查看文件变更与风险提示</h3>
           <div id="diff-sub-badges" class="drawer-badges"></div>
         </div>
-        <button type="button" id="diff-close-x" class="icon-btn" title="关闭">✕</button>
+        <button type="button" id="diff-close-x" class="icon-btn" title="关闭" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
 
-      <div id="diff-loading" class="discover-loading" hidden>
-        <div class="discover-spinner"></div>
-        <div>
-          <strong id="diff-loading-title">正在对比远端文件并扫描新增变更风险...</strong>
-          <p class="modal-sub" style="margin:4px 0 0">只读预览，未修改任何本地文件。</p>
-        </div>
+      <div id="diff-loading" class="skeleton-modal-load" hidden>
+        <strong id="diff-loading-title" class="sk-load-label">正在对比远端文件并扫描新增变更风险...</strong>
+        <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:220px"></span><span class="sk sk-desc" style="width:80%"></span><span class="sk sk-desc" style="width:55%"></span></div></div>
+        <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:180px"></span><span class="sk sk-desc" style="width:70%"></span></div></div>
       </div>
 
       <div id="diff-content" class="diff-content" hidden>
@@ -598,15 +666,15 @@
           <h3 id="inst-prev-title">安装前预检</h3>
           <div id="inst-prev-badges" class="drawer-badges"></div>
         </div>
-        <button type="button" id="inst-prev-close-x" class="icon-btn" title="关闭">✕</button>
+        <button type="button" id="inst-prev-close-x" class="icon-btn" title="关闭" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
 
-      <div id="inst-prev-loading" class="discover-loading" hidden>
-        <div class="discover-spinner"></div>
-        <div>
-          <strong>正在拉取 SKILL.md 并检查本地重叠与安全风险...</strong>
-          <p class="modal-sub" style="margin:4px 0 0">只读预检，未写入任何本地文件。</p>
-        </div>
+      <div id="inst-prev-loading" class="skeleton-modal-load" hidden>
+        <strong class="sk-load-label">正在拉取 SKILL.md 并检查本地重叠与安全风险...</strong>
+        <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:200px"></span><span class="sk sk-desc" style="width:76%"></span></div></div>
+        <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:160px"></span><span class="sk sk-desc" style="width:58%"></span></div></div>
       </div>
 
       <div id="inst-prev-content" class="diff-content" hidden>
