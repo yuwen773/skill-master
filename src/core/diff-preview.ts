@@ -10,6 +10,7 @@ import type {
 import { computeSkillContentHash, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
 import { fetchRepoTree, getGitHubToken } from "./updater.js";
 import { encodeGithubPath, resolveContainedRemotePath } from "./remote-path.js";
+import { fetchWithRetry, isTimeoutError } from "./fetch-with-retry.js";
 
 const SCRIPT_EXTENSIONS = new Set([
   ".sh",
@@ -569,7 +570,15 @@ export async function previewSkillUpdate(skill: UnifiedSkill): Promise<UpdateDif
     while (cursor < queue.length) {
       const item = queue[cursor++];
       const rawUrl = `https://raw.githubusercontent.com/${skill.source.repo}/${tree.commitSha}/${encodeGithubPath(item.blob.path)}`;
-      const res = await fetch(rawUrl, { headers, signal: AbortSignal.timeout(12000) });
+      let res: Response;
+      try {
+        res = await fetchWithRetry(rawUrl, { headers }, { timeoutMs: 15000 });
+      } catch (err) {
+        if (isTimeoutError(err)) {
+          throw new Error(`下载远端文件超时（已自动重试） ${item.blob.path}，请检查网络后重试`);
+        }
+        throw err;
+      }
       if (!res.ok) {
         throw new Error(`下载远端文件失败 ${item.blob.path}: HTTP ${res.status}`);
       }

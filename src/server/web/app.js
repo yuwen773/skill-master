@@ -2564,6 +2564,7 @@ async function runCheckUpdates(silent = false, targetNames = undefined) {
     const data = await api("/api/check-updates", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      timeoutMs: 120000,
       body: JSON.stringify(targetNames ? { names: targetNames } : {}),
     });
     // Discard stale responses superseded by newer checks or source mutations
@@ -3298,6 +3299,7 @@ async function openDiffPreviewModal(skillName, force = false) {
     const data = await api("/api/update-preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      timeoutMs: 120000,
       body: JSON.stringify({ name: skillName }),
     });
     if (reqSeq !== diffPreviewState.reqSeq || !dlg.open) return;
@@ -3409,7 +3411,17 @@ async function openDiffPreviewModal(skillName, force = false) {
     $("#diff-release-notes").textContent = "";
     $("#diff-summary").innerHTML = "";
     $("#diff-risk-panel").innerHTML = "";
-    $("#diff-files").innerHTML = `<div class="empty-state">无法生成 Diff 预览：${esc(err.message)}</div>`;
+    $("#diff-files").innerHTML = `
+      <div class="empty-state">
+        无法生成 Diff 预览：${esc(err.message)}
+        <div style="margin-top:12px"><button type="button" class="btn btn-primary btn-sm" id="diff-retry-btn">重试生成预览</button></div>
+      </div>
+    `;
+    applyBtn.disabled = true;
+    applyBtn.textContent = "预览失败，无法升级";
+    $("#diff-retry-btn")?.addEventListener("click", () => {
+      openDiffPreviewModal(skillName, diffPreviewState.force);
+    });
   }
 }
 
@@ -3629,6 +3641,7 @@ async function openInstallPreviewModal(repo, skillName) {
     const data = await api("/api/install-preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      timeoutMs: 120000,
       body: JSON.stringify({ repo, skillName }),
     });
     if (reqSeq !== installPreviewState.reqSeq || !dlg.open) return;

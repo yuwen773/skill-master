@@ -9,6 +9,7 @@ import { readUserRegistry, writeUserRegistry } from "./sources.js";
 import { encodeGithubPath, pruneEmptySubdirs, resolveContainedRemotePath } from "./remote-path.js";
 import { SKILL_MASTER_VERSION } from "../version.js";
 import { writeFileAtomicSync } from "./atomic-write.js";
+import { fetchWithRetry, isTimeoutError } from "./fetch-with-retry.js";
 
 interface GitHubTreeItem {
   path: string;
@@ -186,7 +187,7 @@ async function fetchLatestStableRelease(
   repo: string,
   headers: Record<string, string>
 ): Promise<GitHubRelease | null> {
-  const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=10`, { headers, signal: AbortSignal.timeout(15000) });
+  const res = await fetchWithRetry(`https://api.github.com/repos/${repo}/releases?per_page=10`, { headers }, { timeoutMs: 20000 });
   if (!res.ok) return null;
   const releases = (await res.json()) as GitHubRelease[];
   const stable = releases.find((r) => !r.draft && !r.prerelease && Boolean(r.tag_name));
@@ -220,10 +221,14 @@ export async function fetchRepoTree(
     }
   }
 
-  const commitRes = await fetch(
+  const commitRes = await fetchWithRetry(
     `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(ref)}`,
-    { headers, signal: AbortSignal.timeout(15000) }
-  );
+    { headers },
+    { timeoutMs: 20000 }
+  ).catch((err) => {
+    if (isTimeoutError(err)) throw new Error(`GitHub API 请求超时 (${repo}@${ref})，已自动重试，请检查网络后重试`);
+    throw err;
+  });
   if (!commitRes.ok) {
     throw new Error(`GitHub API ${commitRes.status} for ${repo}@${ref} (${commitRes.statusText})`);
   }
@@ -233,10 +238,14 @@ export async function fetchRepoTree(
   };
 
   const rootTreeSha = commitJson.commit.tree.sha;
-  const treeRes = await fetch(
+  const treeRes = await fetchWithRetry(
     `https://api.github.com/repos/${repo}/git/trees/${rootTreeSha}?recursive=1`,
-    { headers, signal: AbortSignal.timeout(15000) }
-  );
+    { headers },
+    { timeoutMs: 20000 }
+  ).catch((err) => {
+    if (isTimeoutError(err)) throw new Error(`GitHub API 请求超时 (${repo} tree)，已自动重试，请检查网络后重试`);
+    throw err;
+  });
   if (!treeRes.ok) {
     throw new Error(`GitHub Tree API ${treeRes.status} for ${repo}@${ref}`);
   }
@@ -641,16 +650,31 @@ export async function applySkillUpdate(
     };
   }
 
-  // Download blobs once into memory
+  // Download blobs once into memory (concurrent, with per-file retry)
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   const downloaded: Array<{ relPath: string; buf: Buffer }> = [];
-  for (const { blob, relPath } of validatedBlobs) {
-    const rawUrl = `https://raw.githubusercontent.com/${skill.source.repo}/${tree.commitSha}/${encodeGithubPath(blob.path)}`;
-    const res = await fetch(rawUrl, { headers, signal: AbortSignal.timeout(12000) });
-    if (!res.ok) {
-      throw new Error(`Failed downloading ${blob.path}: HTTP ${res.status}`);
-    }
-    downloaded.push({ relPath, buf: Buffer.from(await res.arrayBuffer()) });
+  {
+    let cursor = 0;
+    const downloadWorker = async () => {
+      while (cursor < validatedBlobs.length) {
+        const { blob, relPath } = validatedBlobs[cursor++];
+        const rawUrl = `https://raw.githubusercontent.com/${skill.source.repo}/${tree.commitSha}/${encodeGithubPath(blob.path)}`;
+        let res: Response;
+        try {
+          res = await fetchWithRetry(rawUrl, { headers }, { timeoutMs: 15000 });
+        } catch (err) {
+          if (isTimeoutError(err)) {
+            throw new Error(`下载超时（已自动重试）: ${blob.path}，请检查网络后重试`);
+          }
+          throw err;
+        }
+        if (!res.ok) {
+          throw new Error(`Failed downloading ${blob.path}: HTTP ${res.status}`);
+        }
+        downloaded.push({ relPath, buf: Buffer.from(await res.arrayBuffer()) });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, validatedBlobs.length) }, () => downloadWorker()));
   }
 
   // Incremental risk gate: HIGH findings or newly added production scripts require

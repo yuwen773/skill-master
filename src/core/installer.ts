@@ -25,6 +25,7 @@ import {
 import { fetchRepoTree, getGitHubToken, matchSkillSubpathFromPaths } from "./updater.js";
 import { encodeGithubPath, pruneEmptySubdirs, resolveContainedRemotePath } from "./remote-path.js";
 import { SKILL_MASTER_VERSION } from "../version.js";
+import { fetchWithRetry } from "./fetch-with-retry.js";
 
 export { isValidSkillName };
 
@@ -303,7 +304,7 @@ export async function previewSkillInstall(
     while (cursor < queue.length) {
       const item = queue[cursor++];
       const rawUrl = `https://raw.githubusercontent.com/${repo}/${tree.commitSha}/${encodeGithubPath(item.blob.path)}`;
-      const res = await fetch(rawUrl, { headers, signal: AbortSignal.timeout(12000) });
+      const res = await fetchWithRetry(rawUrl, { headers }, { timeoutMs: 15000 });
       if (!res.ok) throw new Error(`下载预览文件失败 ${item.blob.path}: HTTP ${res.status}`);
       remoteFiles.set(item.rel, Buffer.from(await res.arrayBuffer()));
     }
@@ -458,7 +459,7 @@ export async function installSkillFromGitHub(
     while (cursor < queue.length) {
       const item = queue[cursor++];
       const rawUrl = `https://raw.githubusercontent.com/${repo}/${tree.commitSha}/${encodeGithubPath(item.blob.path)}`;
-      const res = await fetch(rawUrl, { headers, signal: AbortSignal.timeout(12000) });
+      const res = await fetchWithRetry(rawUrl, { headers }, { timeoutMs: 15000 });
       if (!res.ok) throw new Error(`下载失败 ${item.blob.path}: HTTP ${res.status}`);
       downloaded.push({ relPath: item.relPath, buf: Buffer.from(await res.arrayBuffer()) });
     }
