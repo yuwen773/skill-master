@@ -80,6 +80,12 @@ export function getKnownAgentIds(paths: RuntimePaths): AgentId[] {
   return Object.keys(paths.agentDirs);
 }
 
+/** Path normalization for equality/prefix comparisons (case-insensitive only on Windows). */
+export function normalizePathForCompare(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 /** Default built-in agent IDs (kept for backward compatibility; prefer getKnownAgentIds(paths)). */
 export const ALL_AGENTS: AgentId[] = [
   "agents",

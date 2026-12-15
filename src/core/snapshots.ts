@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { RollbackResult, SnapshotRecord, UnifiedSkill } from "../types.js";
 import { computeSkillContentHash, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
-import type { RuntimePaths } from "./paths.js";
+import { normalizePathForCompare, type RuntimePaths } from "./paths.js";
 import { readUserRegistry, writeUserRegistry } from "./sources.js";
 
 export interface SnapshotMetaFile {
@@ -317,7 +317,7 @@ export function planRollback(
 function removeEmptyParentDirs(startDir: string, stopAt: string): void {
   let cur = path.resolve(startDir);
   const root = path.resolve(stopAt);
-  while (cur !== root && cur.toLowerCase().startsWith(root.toLowerCase() + path.sep)) {
+  while (cur !== root && normalizePathForCompare(cur).startsWith(normalizePathForCompare(root) + path.sep)) {
     try {
       if (fs.readdirSync(cur).length === 0) {
         fs.rmdirSync(cur);
@@ -361,7 +361,7 @@ export function rollbackSkillSnapshot(
   // Strict path boundary check
   const resolvedSnap = path.resolve(snap.snapshotPath);
   const resolvedRoot = path.resolve(paths.snapshotsDir);
-  if (!resolvedSnap.toLowerCase().startsWith(resolvedRoot.toLowerCase() + path.sep)) {
+  if (!normalizePathForCompare(resolvedSnap).startsWith(normalizePathForCompare(resolvedRoot) + path.sep)) {
     return {
       snapshotId: normalizedId,
       skill: snap.skill,

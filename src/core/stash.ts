@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentId, StashEntry, StashManifest } from "../types.js";
-import { getKnownAgentIds, refreshAgentRegistry, type RuntimePaths } from "./paths.js";
+import { getKnownAgentIds, normalizePathForCompare, refreshAgentRegistry, type RuntimePaths } from "./paths.js";
 import { backupCorruptFile, writeFileAtomicSync } from "./atomic-write.js";
 import { assertValidSkillName } from "./skill-name.js";
 
@@ -39,9 +39,9 @@ function rewriteLegacyPath(rawPath: string | undefined, paths: RuntimePaths): st
   if (!rawPath) return undefined;
   const legacyRoot = path.resolve(paths.legacyStandbyDir);
   const resolved = path.resolve(rawPath);
-  const lowerLegacy = legacyRoot.toLowerCase();
-  const lowerResolved = resolved.toLowerCase();
-  if (lowerResolved === lowerLegacy || lowerResolved.startsWith(lowerLegacy + path.sep)) {
+  const cmpLegacy = normalizePathForCompare(legacyRoot);
+  const cmpResolved = normalizePathForCompare(resolved);
+  if (cmpResolved === cmpLegacy || cmpResolved.startsWith(cmpLegacy + path.sep)) {
     const rel = resolved.slice(legacyRoot.length).replace(/^[\\/]+/, "");
     return path.join(paths.stashDir, rel);
   }
@@ -415,9 +415,9 @@ export function unstashSkill(
   const extraDirs: StashEntry[] = [];
   for (const entry of matching) {
     if (entry.kind === "link" && entry.linkTarget && !fs.existsSync(entry.linkTarget)) {
-      const targetNorm = path.resolve(entry.linkTarget).toLowerCase();
+      const targetNorm = normalizePathForCompare(entry.linkTarget);
       const depDir = manifest.entries.find(
-        (m) => m.kind === "dir" && path.resolve(m.originalPath).toLowerCase() === targetNorm
+        (m) => m.kind === "dir" && normalizePathForCompare(m.originalPath) === targetNorm
       );
       if (depDir && !matching.includes(depDir) && !extraDirs.includes(depDir)) {
         extraDirs.push(depDir);
