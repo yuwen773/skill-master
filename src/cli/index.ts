@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import { exec } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline/promises";
+import { fileURLToPath } from "node:url";
 
 // Silence Node 22 experimental SQLite warning so global `skill-master` / `sm` needs no --no-warnings flag
 const _origEmitWarning = process.emitWarning.bind(process);
@@ -15,31 +18,111 @@ import { previewSkillUpdate } from "../core/diff-preview.js";
 import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
 import { computeSkillContentHash } from "../core/hash.js";
 import { installSkillFromGitHub, previewSkillInstall } from "../core/installer.js";
-import { ALL_AGENTS, getRuntimePaths } from "../core/paths.js";
+import { getKnownAgentIds, getRuntimePaths, type RuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
-import { listSnapshots, rollbackSkillSnapshot } from "../core/snapshots.js";
-import { bindUserSource, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
+import { listSnapshots, planRollback, rollbackSkillSnapshot } from "../core/snapshots.js";
+import { bindUserSource, getUserBinding, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
+import { fixSafeLintDefectWithSnapshot } from "../core/doctor.js";
 import { stashSkill, unstashSkill } from "../core/stash.js";
 import { refreshLocalTelemetry } from "../core/telemetry.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
 import { startWebServer } from "../server/api.js";
+import { SKILL_MASTER_VERSION } from "../version.js";
 
-function parseArgs(argv: string[]) {
+const BOOLEAN_FLAGS = new Set([
+  "yes",
+  "dry-run",
+  "force",
+  "json",
+  "all",
+  "overwrite",
+  "no-open",
+  "interactive",
+  "help",
+  "version",
+  "strict",
+  "fix",
+]);
+
+const VALUE_FLAGS = new Set(["home", "port", "agent", "status", "name", "subpath", "branch", "days"]);
+
+const ALL_FLAGS = [...BOOLEAN_FLAGS, ...VALUE_FLAGS];
+
+function editDistance(a: string, b: string): number {
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+function unknownFlagError(key: string): Error {
+  const suggestions = ALL_FLAGS.filter(
+    (f) => f.startsWith(key) || key.startsWith(f) || editDistance(f, key) <= 2
+  ).slice(0, 3);
+  const hint = suggestions.length > 0 ? ` 你是不是想写 --${suggestions.join(" / --")}？` : "";
+  return new Error(`未知参数 --${key}。${hint}可用参数：${ALL_FLAGS.map((f) => `--${f}`).join(", ")}`);
+}
+
+function parseBooleanValue(key: string, raw: string): boolean {
+  const v = raw.trim().toLowerCase();
+  if (v === "true" || v === "1" || v === "yes") return true;
+  if (v === "false" || v === "0" || v === "no") return false;
+  throw new Error(`参数 --${key} 是布尔开关，不能带值 "${raw}"（可用 --${key}=true/false）。`);
+}
+
+export function parseArgs(argv: string[]) {
   const flags: Record<string, string | boolean> = {};
   const positional: string[] = [];
+  let onlyPositional = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (onlyPositional) {
+      positional.push(a);
+      continue;
+    }
+    if (a === "--") {
+      onlyPositional = true;
+      continue;
+    }
     if (a === "-i") {
       flags.interactive = true;
-    } else if (a.startsWith("--")) {
-      const key = a.slice(2);
-      const next = argv[i + 1];
-      if (next && !next.startsWith("--")) {
-        flags[key] = next;
-        i++;
-      } else {
-        flags[key] = true;
+    } else if (a === "-h") {
+      flags.help = true;
+    } else if (a === "-v") {
+      flags.version = true;
+    } else if (a.startsWith("-") && a !== "-") {
+      if (!a.startsWith("--")) {
+        throw new Error(`未知参数 ${a}。可用参数：${ALL_FLAGS.map((f) => `--${f}`).join(", ")}（短参数仅 -i/-h/-v）`);
       }
+      const eqIdx = a.indexOf("=");
+      const key = (eqIdx >= 0 ? a.slice(2, eqIdx) : a.slice(2)).trim();
+      const inlineValue = eqIdx >= 0 ? a.slice(eqIdx + 1) : undefined;
+      if (!key) throw new Error(`未知参数 ${a}。`);
+      if (BOOLEAN_FLAGS.has(key)) {
+        flags[key] = inlineValue === undefined ? true : parseBooleanValue(key, inlineValue);
+        continue;
+      }
+      if (!VALUE_FLAGS.has(key)) {
+        throw unknownFlagError(key);
+      }
+      if (inlineValue !== undefined) {
+        flags[key] = inlineValue;
+        continue;
+      }
+      const next = argv[i + 1];
+      if (next === undefined || (next.startsWith("--") && next.length > 2)) {
+        throw new Error(`参数 --${key} 缺少值。`);
+      }
+      flags[key] = next;
+      i++;
     } else {
       positional.push(a);
     }
@@ -47,16 +130,29 @@ function parseArgs(argv: string[]) {
   return { positional, flags };
 }
 
-function parseAgentsFlag(raw?: string | boolean): AgentId[] | undefined {
-  if (typeof raw !== "string" || !raw.trim()) return undefined;
-  const list = raw
-    .split(",")
-    .map((x) => x.trim().toLowerCase())
-    .filter((x): x is AgentId => ALL_AGENTS.includes(x as AgentId));
-  return list.length > 0 ? list : undefined;
+export function parseAgentsFlag(raw: string | boolean | undefined, paths: RuntimePaths): AgentId[] | undefined {
+  if (raw === undefined) return undefined;
+  const known = getKnownAgentIds(paths);
+  const knownSet = new Set(known);
+  const available = known.join(", ");
+  if (typeof raw !== "string") {
+    throw new Error(`--agent 缺少 Agent ID。可用 Agent ID：${available}`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error(`--agent 不能为空。可用 Agent ID：${available}`);
+  }
+  const parts = trimmed.split(",").map((x) => x.trim().toLowerCase());
+  const invalid = parts.filter((x) => !x || !knownSet.has(x));
+  if (invalid.length > 0) {
+    throw new Error(
+      `未知的 Agent ID：${invalid.map((x) => x || "(空)").join(", ")}。可用 Agent ID：${available}`
+    );
+  }
+  return Array.from(new Set(parts)) as AgentId[];
 }
 
-function printBanner(): void {
+function bannerText(): string {
   const color = Boolean(process.stdout.isTTY);
   const indigo = color ? "\x1b[38;2;91;108;255m" : "";
   const peach = color ? "\x1b[38;2;255;158;138m" : "";
@@ -64,25 +160,33 @@ function printBanner(): void {
   const dim = color ? "\x1b[2m" : "";
   const reset = color ? "\x1b[0m" : "";
 
-  console.log(`
+  return `
   ${indigo}╭──────────────────────────────────────────────────────────╮${reset}
-  ${indigo}│${reset}  ${peach}✦${reset} ${bold}Skill Master${reset}  ${dim}v0.1.0  (alias: sm)${reset}                     ${indigo}│${reset}
+  ${indigo}│${reset}  ${peach}✦${reset} ${bold}Skill Master${reset}  ${dim}v${SKILL_MASTER_VERSION}  (alias: sm)${reset}                     ${indigo}│${reset}
   ${indigo}│${reset}  ${dim}Cross-Agent Workbench · Stash · Diff · Doctor · Heatmap${reset} ${indigo}│${reset}
-  ${indigo}╰──────────────────────────────────────────────────────────╯${reset}`);
+  ${indigo}╰──────────────────────────────────────────────────────────╯${reset}`;
 }
 
-function printHelp(): void {
-  printBanner();
-  console.log(`
+function printBanner(): void {
+  console.log(bannerText());
+}
+
+function printHelp(toStderr = false): void {
+  const body = `
 Usage:
   skill-master ui [--port 4789] [--no-open]   (or: sm ui)
       Launch the local Web workbench (127.0.0.1 only, exits on Ctrl+C)
 
-  skill-master doctor [--json]                (or: sm doctor)
-      Run runtime reliability & cross-agent diff diagnostics
+  skill-master agents [--all] [--json]        (or: sm agents)
+      Auto-discover installed AI agent providers on this machine (dirs + PATH + custom config)
 
-  skill-master list [--status active|stashed|all] [--agent agents|claude|codex|gemini]
+  skill-master doctor [--json] [--fix] [--yes] [--strict]   (or: sm doctor)
+      Run runtime reliability & cross-agent diff diagnostics
+      (exit 1 when HIGH defects exist; --strict also fails on MEDIUM; --fix previews safe repairs, --yes applies them with snapshots)
+
+  skill-master list [--status active|stashed|all] [--agent <agent-id>]
       List all active & stashed skills with owner, visibility, and source
+      (Agent IDs are auto-discovered; run \`sm agents --all\` to list available IDs)
 
   skill-master stash <name...> [--agent claude,agents] [--dry-run]   (alias: disable)
       Stash skill(s) into ~/.skill-master/stash/ (non-destructive, Junction-safe)
@@ -100,33 +204,54 @@ Usage:
   skill-master channel <name> <stable|main>
       Switch a skill between Release-first (stable) and default branch (main)
 
+  skill-master unbind <name>
+      Remove a manual GitHub source binding
+
   skill-master check [name...] [--json]       (or: sm check)
       Check upstream updates (Release-first with automatic main fallback)
 
   skill-master diff <name> [--json]           (alias: preview)
       Preview file-level update Diff & incremental risk highlights (read-only)
 
-  skill-master update <name|owner/repo|--all> [--force] [--dry-run]
+  skill-master update <name|owner/repo|--all> [--force] [--dry-run] [--yes]
       Safely update a skill, an entire suite (owner/repo), or all available updates
+      (--all without --yes is preview-only; HIGH-risk / new-script updates require --yes)
 
   skill-master snapshots [skill] [--json]
       List rollback snapshots stored in ~/.skill-master/snapshots/
 
-  skill-master rollback <snapshot-id>
-      Safely restore a skill from a snapshot (creates a pre-rollback safety backup)
+  skill-master rollback <snapshot-id> [--yes] [--dry-run]
+      Safely restore a skill from a snapshot (creates a pre-rollback safety backup;
+      shows the restore/delete plan first, pass --yes to apply non-interactively)
 
   skill-master telemetry [--days 30] [--json] (alias: usage)
       Scan local Claude/Codex/Antigravity logs (100% local, incremental cache) for 30d skill hits
 
-  skill-master install <owner/repo|url> [--name skill] [--subpath dir] [--agent agents,claude] [--yes]
+  skill-master install <owner/repo|url> [--name skill] [--subpath dir] [--agent <id,id>] [--yes] [--json]
       Pre-flight overlap & risk preview; pass --yes to confirm single-source Junction install
-`.trim());
+      (Agent IDs are auto-discovered; run \`sm agents --all\` to list available IDs)
+`.trim();
+  const out = `${bannerText()}\n${body}`;
+  if (toStderr) console.error(out);
+  else console.log(out);
 }
 
 async function main(): Promise<void> {
   const { positional, flags } = parseArgs(process.argv.slice(2));
   const cmd = positional[0] ?? "help";
   const rest = positional.slice(1);
+
+  if (flags.version || cmd === "--version" || cmd === "-v") {
+    console.log(`skill-master ${SKILL_MASTER_VERSION}`);
+    return;
+  }
+  if (flags.help || cmd === "-h" || cmd === "--help") {
+    printHelp();
+    if (cmd !== "help" && cmd !== "-h" && cmd !== "--help") {
+      console.log(`\n(help requested for: ${cmd})`);
+    }
+    return;
+  }
   const paths = getRuntimePaths(typeof flags.home === "string" ? flags.home : undefined);
   const asJson = Boolean(flags.json);
   const dryRun = Boolean(flags["dry-run"]);
@@ -138,10 +263,97 @@ async function main(): Promise<void> {
       printHelp();
       return;
 
+    case "agents": {
+      const report = scanWorkspace(paths);
+      const showAll = Boolean(flags.all);
+      const rows = showAll ? report.agents : report.agents.filter((a) => a.detected);
+      if (asJson) {
+        console.log(JSON.stringify({ agents: rows, configPath: paths.configPath }, null, 2));
+        return;
+      }
+      console.log(`\n=== Detected AI Agent Providers (${rows.length}/${report.agents.length}) ===`);
+      if (rows.length === 0) {
+        console.log("  (No agent providers detected yet. Pass --all to view all supported providers.)");
+      } else {
+        console.log(
+          `${"ID".padEnd(12)} ${"PROVIDER".padEnd(16)} ${"ACTIVE".padEnd(8)} ${"SIGNALS".padEnd(28)} SKILLS DIR`
+        );
+        console.log("-".repeat(108));
+        for (const a of rows) {
+          const sigs = a.signals.length > 0
+            ? a.signals.map((sig) => (sig === "cli-bin" && a.cliFound ? `cli:${a.cliFound}` : sig)).join(", ")
+            : "-";
+          console.log(
+            `${a.id.padEnd(12)} ${a.label.padEnd(16)} ${String(a.activeCount).padEnd(8)} ${sigs.padEnd(28)} ${a.skillsDir}`
+          );
+        }
+      }
+      console.log(`\nCustom agents config: ${paths.configPath}`);
+      return;
+    }
+
     case "doctor": {
       const report = scanWorkspace(paths);
+      if (flags.fix) {
+        const fixable = report.defects.filter(
+          (d) => d.kind === "utf8-bom" || d.kind === "skill-md-casing"
+        );
+        const groups = new Map<string, { skill: string; kind: "utf8-bom" | "skill-md-casing"; dirs: string[] }>();
+        for (const d of fixable) {
+          const sk = report.skills.find((s) => s.name === d.skill);
+          const dirs = Array.from(
+            new Set(
+              (sk?.instances ?? [])
+                .filter((i) => i.status === "active" && i.realPath && i.agent === d.agent)
+                .map((i) => i.realPath as string)
+            )
+          );
+          const key = `${d.skill}:${d.kind}`;
+          const existing = groups.get(key);
+          if (existing) {
+            for (const dir of dirs) if (!existing.dirs.includes(dir)) existing.dirs.push(dir);
+          } else {
+            groups.set(key, { skill: d.skill, kind: d.kind as "utf8-bom" | "skill-md-casing", dirs });
+          }
+        }
+        const groupList = Array.from(groups.values()).filter((g) => g.dirs.length > 0);
+        if (!flags.yes && !dryRun) {
+          if (asJson) {
+            console.log(JSON.stringify({ fixable: groupList, applied: false }, null, 2));
+          } else {
+            console.log(`\nAuto-fixable defects: ${groupList.length} group(s)`);
+            for (const g of groupList) console.log(`  - ${g.skill} (${g.kind}) x${g.dirs.length} dir(s)`);
+            console.log("Preview only. Re-run with --fix --yes to apply (each dir is snapshotted first).");
+          }
+          return;
+        }
+        const fixResults: Array<{ skill: string; kind: string; fixedCount: number; conflicts: string[]; snapshotIds: string[]; refreshedBindings: string[] }> = [];
+        if (!dryRun) {
+          for (const g of groupList) {
+            const r = fixSafeLintDefectWithSnapshot(paths, g.skill, g.dirs, g.kind);
+            fixResults.push({ skill: g.skill, kind: g.kind, fixedCount: r.fixedCount, conflicts: r.conflicts, snapshotIds: r.snapshotIds, refreshedBindings: r.refreshedBindings });
+          }
+        }
+        const after = dryRun ? report : scanWorkspace(paths);
+        if (asJson) {
+          console.log(JSON.stringify({ dryRun, results: fixResults, defectsHigh: after.summary.defectsHigh, defectsMedium: after.summary.defectsMedium }, null, 2));
+        } else {
+          for (const r of fixResults) {
+            console.log(`[FIXED] ${r.skill} (${r.kind}): ${r.fixedCount} fixed, snapshots=${r.snapshotIds.join(", ") || "none"}`);
+          }
+          if (dryRun) console.log("[DRY-RUN] No files changed.");
+          console.log(`Remaining defects: HIGH=${after.summary.defectsHigh}, MEDIUM=${after.summary.defectsMedium}, LOW=${after.summary.defectsLow}`);
+        }
+        if (after.summary.defectsHigh > 0 || (flags.strict && after.summary.defectsMedium > 0)) {
+          process.exitCode = 1;
+        }
+        return;
+      }
       if (asJson) {
         console.log(JSON.stringify(report, null, 2));
+        if (report.summary.defectsHigh > 0 || (flags.strict && report.summary.defectsMedium > 0)) {
+          process.exitCode = 1;
+        }
         return;
       }
       const s = report.summary;
@@ -149,9 +361,11 @@ async function main(): Promise<void> {
       console.log(
         `Skills: ${s.totalUnique} unique (${s.activeUnique} active, ${s.stashedOnlyUnique} stashed-only)`
       );
-      console.log(
-        `By Agent (active): agents=${s.byAgentActive.agents}, claude=${s.byAgentActive.claude}, codex=${s.byAgentActive.codex}, gemini=${s.byAgentActive.gemini}`
-      );
+      const activeSummary = report.agents
+        .filter((a) => a.detected || a.activeCount > 0)
+        .map((a) => `${a.id}=${a.activeCount}`)
+        .join(", ");
+      console.log(`By Agent (active): ${activeSummary || "(none detected)"}`);
       const activeScripted = report.skills.filter((sk) => sk.activeAgents.length > 0 && sk.hasScripts).length;
       const activeDocOnly = s.activeUnique - activeScripted;
       console.log(
@@ -187,21 +401,31 @@ async function main(): Promise<void> {
           );
         }
       }
+      if (s.defectsHigh > 0 || (flags.strict && s.defectsMedium > 0)) {
+        process.exitCode = 1;
+      }
       return;
     }
 
     case "list": {
       const report = scanWorkspace(paths);
       const statusFilter = typeof flags.status === "string" ? flags.status : "all";
-      const agentFilter = typeof flags.agent === "string" ? (flags.agent as AgentId) : undefined;
+      if (!["active", "stashed", "standby", "all"].includes(statusFilter)) {
+        console.error(`Invalid --status "${statusFilter}". Expected: active | stashed | all`);
+        process.exitCode = 2;
+        return;
+      }
+      const agentFilter = parseAgentsFlag(flags.agent, paths);
       let list = report.skills;
       if (statusFilter === "active") list = list.filter((s) => s.activeAgents.length > 0);
       if (statusFilter === "stashed" || statusFilter === "standby") {
         list = list.filter((s) => s.stashedAgents.length > 0);
       }
-      if (agentFilter) {
+      if (agentFilter && agentFilter.length > 0) {
         list = list.filter(
-          (s) => s.activeAgents.includes(agentFilter) || s.stashedAgents.includes(agentFilter)
+          (s) =>
+            s.activeAgents.some((a) => agentFilter.includes(a)) ||
+            s.stashedAgents.some((a) => agentFilter.includes(a))
         );
       }
       if (asJson) {
@@ -227,40 +451,55 @@ async function main(): Promise<void> {
     }
 
     case "stash":
-    case "disable": {
-      if (rest.length === 0) {
-        console.error("Usage: skill-master stash <name...> [--agent claude,agents] [--dry-run]");
-        process.exitCode = 1;
-        return;
-      }
-      const agents = parseAgentsFlag(flags.agent);
-      for (const name of rest) {
-        const res = stashSkill(paths, name, agents, dryRun);
-        if (res.length === 0) {
-          console.log(`[NONE] ${name} not found in active agent directories.`);
-        } else {
-          for (const r of res) console.log(`[${r.action.toUpperCase()}] ${r.skill}: ${r.detail}`);
-        }
-      }
-      return;
-    }
-
+    case "disable":
     case "unstash":
     case "pop":
     case "enable": {
+      const isStash = cmd === "stash" || cmd === "disable";
       if (rest.length === 0) {
-        console.error("Usage: skill-master unstash <name...> [--agent claude,agents] [--dry-run]");
-        process.exitCode = 1;
+        console.error(
+          isStash
+            ? "Usage: skill-master stash <name...> [--agent claude,agents] [--dry-run]"
+            : "Usage: skill-master unstash <name...> [--agent claude,agents] [--dry-run]"
+        );
+        process.exitCode = 2;
         return;
       }
-      const agents = parseAgentsFlag(flags.agent);
+      const agents = parseAgentsFlag(flags.agent, paths);
+      const allResults: Array<{ skill: string; agent: string; action: string; detail: string }> = [];
+      const missing: string[] = [];
+      const errors: Array<{ skill: string; error: string }> = [];
       for (const name of rest) {
-        const res = unstashSkill(paths, name, agents, dryRun);
-        if (res.length === 0) {
-          console.log(`[NONE] ${name} not found in stash vault.`);
-        } else {
-          for (const r of res) console.log(`[${r.action.toUpperCase()}] ${r.skill}: ${r.detail}`);
+        try {
+          const res = isStash
+            ? stashSkill(paths, name, agents, dryRun)
+            : unstashSkill(paths, name, agents, dryRun);
+          if (res.length === 0) {
+            missing.push(name);
+            if (!asJson) {
+              console.error(
+                isStash
+                  ? `[NONE] ${name} not found in active agent directories.`
+                  : `[NONE] ${name} not found in stash vault.`
+              );
+            }
+          } else {
+            for (const r of res) {
+              allResults.push(r);
+              if (!asJson) console.log(`[${r.action.toUpperCase()}] ${r.skill}: ${r.detail}`);
+            }
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          errors.push({ skill: name, error: msg });
+          if (!asJson) console.error(`[ERROR] ${name}: ${msg}`);
         }
+      }
+      if (asJson) {
+        console.log(JSON.stringify({ results: allResults, missing, errors }, null, 2));
+      }
+      if (missing.length > 0 || errors.length > 0) {
+        process.exitCode = 1;
       }
       return;
     }
@@ -422,7 +661,7 @@ async function main(): Promise<void> {
       const [skillName, repoInput] = rest;
       if (!skillName || !repoInput) {
         console.error("Usage: skill-master bind <skill-name> <owner/repo|url> [--subpath dir] [--branch main]");
-        process.exitCode = 1;
+        process.exitCode = 2;
         return;
       }
       const parsed = parseGithubInput(repoInput);
@@ -454,8 +693,16 @@ async function main(): Promise<void> {
       const found = report.skills.find((s) => s.name === skillName);
       const realDir = found?.instances.find((i) => i.realPath)?.realPath;
       const baseHash = realDir ? computeSkillContentHash(realDir) : undefined;
+      const previousBinding = getUserBinding(paths, skillName);
+      if (previousBinding?.repo && !asJson) {
+        console.log(`Replacing existing binding: ${previousBinding.repo}${previousBinding.subpath ? "/" + previousBinding.subpath : ""} -> ${parsed.repo}`);
+      }
       const binding = bindUserSource(paths, skillName, parsed.repo, subpath, branch, baseHash);
-      console.log(`Bound ${skillName} -> ${binding.repo}${binding.subpath ? "/" + binding.subpath : " (root)"} (baseHash=${baseHash ?? "none"})`);
+      if (asJson) {
+        console.log(JSON.stringify({ ok: true, binding, previousBinding }, null, 2));
+      } else {
+        console.log(`Bound ${skillName} -> ${binding.repo}${binding.subpath ? "/" + binding.subpath : " (root)"} (baseline recorded for later local-edit detection)`);
+      }
       return;
     }
 
@@ -463,11 +710,19 @@ async function main(): Promise<void> {
       const [skillName] = rest;
       if (!skillName) {
         console.error("Usage: skill-master unbind <skill-name>");
-        process.exitCode = 1;
+        process.exitCode = 2;
         return;
       }
+      const previousBinding = getUserBinding(paths, skillName);
       const ok = unbindUserSource(paths, skillName);
-      console.log(ok ? `Unbound ${skillName}` : `No custom binding found for ${skillName}`);
+      if (asJson) {
+        console.log(JSON.stringify({ ok, skill: skillName, previousBinding }, null, 2));
+      } else if (ok) {
+        console.log(`Unbound ${skillName}`);
+      } else {
+        console.error(`No custom binding found for ${skillName}`);
+      }
+      if (!ok) process.exitCode = 1;
       return;
     }
 
@@ -475,19 +730,36 @@ async function main(): Promise<void> {
       const [skillName, ch] = rest;
       if (!skillName || (ch !== "stable" && ch !== "main")) {
         console.error("Usage: skill-master channel <skill-name> <stable|main>");
+        process.exitCode = 2;
+        return;
+      }
+      const report = scanWorkspace(paths);
+      if (!report.skills.some((s) => s.name === skillName)) {
+        if (asJson) console.log(JSON.stringify({ ok: false, error: `Skill not found: ${skillName}` }, null, 2));
+        else console.error(`Skill not found: ${skillName}`);
         process.exitCode = 1;
         return;
       }
-      setSkillChannel(paths, skillName, ch as UpdateChannel);
-      console.log(`Set update channel for ${skillName} -> ${ch}`);
+      const binding = setSkillChannel(paths, skillName, ch as UpdateChannel);
+      if (asJson) {
+        console.log(JSON.stringify({ ok: true, binding }, null, 2));
+      } else {
+        console.log(`Set update channel for ${skillName} -> ${ch}`);
+      }
       return;
     }
 
     case "check": {
       const report = scanWorkspace(paths);
+      const unknownNames = rest.filter((n) => !report.skills.some((s) => s.name === n));
+      if (unknownNames.length > 0 && !asJson) {
+        for (const n of unknownNames) console.error(`[MISSING] Skill not found: ${n}`);
+      }
       const results = await checkUpdates(report.skills, paths, rest);
+      const hasErrors = results.some((r) => r.status === "error") || unknownNames.length > 0;
       if (asJson) {
-        console.log(JSON.stringify(results, null, 2));
+        console.log(JSON.stringify({ results, unknown: unknownNames }, null, 2));
+        if (hasErrors) process.exitCode = 1;
         return;
       }
       const grouped = {
@@ -530,6 +802,7 @@ async function main(): Promise<void> {
           console.log(`  [ERR] ${r.name}: ${r.error}`);
         }
       }
+      if (hasErrors) process.exitCode = 1;
       return;
     }
 
@@ -538,7 +811,7 @@ async function main(): Promise<void> {
       const [skillName] = rest;
       if (!skillName) {
         console.error("Usage: skill-master diff <skill-name> [--json]");
-        process.exitCode = 1;
+        process.exitCode = 2;
         return;
       }
       const report = scanWorkspace(paths);
@@ -613,15 +886,15 @@ async function main(): Promise<void> {
         return;
       }
       console.log(
-        `${"SNAPSHOT ID".padEnd(46)} ${"SKILL".padEnd(22)} ${"REASON".padEnd(13)} ${"VERSION".padEnd(18)} FILES`
+        `${"SNAPSHOT ID".padEnd(46)} ${"SKILL".padEnd(22)} ${"REASON".padEnd(13)} ${"VERSION".padEnd(18)} ${"COPY".padEnd(10)} FILES`
       );
-      console.log("-".repeat(108));
+      console.log("-".repeat(118));
       for (const s of snaps) {
         const ver = s.fromVersion
           ? `${s.fromVersion}${s.toVersion ? " -> " + s.toVersion : ""}`
           : "-";
         console.log(
-          `${s.id.padEnd(46)} ${s.skill.padEnd(22)} ${s.reason.padEnd(13)} ${ver.padEnd(18)} ${s.fileCount}`
+          `${s.id.padEnd(46)} ${s.skill.padEnd(22)} ${s.reason.padEnd(13)} ${ver.padEnd(18)} ${(s.copyLabel ?? "-").padEnd(10)} ${s.fileCount}`
         );
       }
       console.log(`\nTotal: ${snaps.length}. Rollback with: sm rollback <snapshot-id>`);
@@ -631,8 +904,8 @@ async function main(): Promise<void> {
     case "rollback": {
       const [snapshotId] = rest;
       if (!snapshotId) {
-        console.error("Usage: skill-master rollback <snapshot-id>");
-        process.exitCode = 1;
+        console.error("Usage: skill-master rollback <snapshot-id> [--yes] [--dry-run]");
+        process.exitCode = 2;
         return;
       }
       const report = scanWorkspace(paths);
@@ -640,10 +913,67 @@ async function main(): Promise<void> {
       const currentSkill = targetSnap
         ? report.skills.find((s) => s.name === targetSnap.skill)
         : undefined;
+      const plan = planRollback(paths, snapshotId, currentSkill);
+      if (!plan.found || !plan.targetDir) {
+        if (asJson) console.log(JSON.stringify({ ok: false, plan }, null, 2));
+        else console.error(`[ERROR] ${plan.message}`);
+        process.exitCode = 1;
+        return;
+      }
+      if (asJson && dryRun) {
+        console.log(JSON.stringify({ ok: true, dryRun: true, plan }, null, 2));
+        return;
+      }
+      if (asJson && !flags.yes) {
+        console.log(JSON.stringify({ ok: false, error: "Pass --yes to apply rollback in JSON mode", plan }, null, 2));
+        process.exitCode = 1;
+        return;
+      }
+      if (!asJson) {
+        console.log(`\n=== Rollback Plan: ${plan.skill} <- ${plan.snapshotId} ===`);
+        console.log(`  Target      : ${plan.targetDir}${plan.copyLabel ? ` (${plan.copyLabel}, other copies unchanged)` : ""}`);
+        console.log(`  Restore     : ${plan.filesToRestore} file(s)`);
+        console.log(`  Delete extra: ${plan.filesToRemove.length} file(s)`);
+        for (const rel of plan.filesToRemove.slice(0, 20)) console.log(`    - ${rel}`);
+        if (plan.filesToRemove.length > 20) console.log(`    ... and ${plan.filesToRemove.length - 20} more`);
+        if (plan.preservedConfigs.length > 0) {
+          console.log(`  Preserved   : ${plan.preservedConfigs.join(", ")}`);
+        }
+        if (plan.sameBatchSnapshotIds.length > 1) {
+          console.log(`  Same batch  : ${plan.sameBatchSnapshotIds.join(", ")}`);
+        }
+      }
+      if (dryRun) {
+        console.log("\n[DRY-RUN] Nothing restored. Re-run without --dry-run (and --yes) to apply.");
+        return;
+      }
+      if (!flags.yes) {
+        if (!process.stdin.isTTY) {
+          console.error("\nRefusing to roll back without confirmation in non-interactive mode. Pass --yes to apply.");
+          process.exitCode = 1;
+          return;
+        }
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          const answer = (await rl.question("Apply this rollback? [y/N] ")).trim().toLowerCase();
+          if (answer !== "y" && answer !== "yes") {
+            console.log("Aborted. Nothing restored.");
+            process.exitCode = 1;
+            return;
+          }
+        } finally {
+          rl.close();
+        }
+      }
       const res = rollbackSkillSnapshot(paths, snapshotId, currentSkill);
       if (!res.restored) {
-        console.error(`[ERROR] ${res.message}`);
+        if (asJson) console.log(JSON.stringify({ ok: false, result: res }, null, 2));
+        else console.error(`[ERROR] ${res.message}`);
         process.exitCode = 1;
+        return;
+      }
+      if (asJson) {
+        console.log(JSON.stringify({ ok: true, result: res }, null, 2));
         return;
       }
       console.log(`[RESTORED] ${res.message}`);
@@ -655,7 +985,12 @@ async function main(): Promise<void> {
 
     case "telemetry":
     case "usage": {
-      const days = typeof flags.days === "string" ? Math.max(1, Number(flags.days) || 30) : 30;
+      if (typeof flags.days === "string" && (!/^\d+$/.test(flags.days.trim()) || Number(flags.days) < 1 || Number(flags.days) > 3650)) {
+        console.error(`Invalid --days "${flags.days}". Expected an integer between 1 and 3650.`);
+        process.exitCode = 2;
+        return;
+      }
+      const days = typeof flags.days === "string" ? Number(flags.days) : 30;
       const summary = await refreshLocalTelemetry(paths, { windowDays: days });
       const report = scanWorkspace(paths);
       if (asJson) {
@@ -700,15 +1035,26 @@ async function main(): Promise<void> {
       const [repoArg] = rest;
       if (!repoArg) {
         console.error(
-          "Usage: skill-master install <owner/repo|url> [--name skill] [--subpath dir] [--agent agents,claude] [--yes] [--overwrite]"
+          "Usage: skill-master install <owner/repo|url> [--name skill] [--subpath dir] [--agent <id,id>] [--yes] [--overwrite] [--json]"
         );
-        process.exitCode = 1;
+        process.exitCode = 2;
         return;
       }
       const report = scanWorkspace(paths);
       const nameHint = typeof flags.name === "string" ? flags.name : undefined;
       const subpathHint = typeof flags.subpath === "string" ? flags.subpath : undefined;
-      const agents = parseAgentsFlag(flags.agent) ?? ["agents"];
+      // Default targets mirror the Web workbench: every detected agent that
+      // already has skills; fall back to detected agents, then "agents".
+      const agents =
+        parseAgentsFlag(flags.agent, paths) ??
+        (() => {
+          const withSkills = report.agents
+            .filter((a) => a.detected && a.activeCount + a.stashedCount > 0)
+            .map((a) => a.id);
+          if (withSkills.length > 0) return withSkills;
+          const detected = report.agents.filter((a) => a.detected).map((a) => a.id);
+          return detected.length > 0 ? detected : (["agents"] as AgentId[]);
+        })();
       const confirmed = Boolean(flags.yes);
       const overwrite = Boolean(flags.overwrite);
 
@@ -718,29 +1064,31 @@ async function main(): Promise<void> {
         return;
       }
 
-      console.log(
-        `\n=== Pre-Install Gate: ${preview.skillName} (${preview.repo}${preview.subpath ? "/" + preview.subpath : ""}) ===`
-      );
-      console.log(
-        `Track: ${preview.trackUsed} (${preview.remoteVersion ?? preview.remoteCommitSha}) | Files: ${preview.fileCount} | Lines: ${preview.lineCount} | Type: ${preview.hasScripts ? `Scripted (${preview.scriptFiles.length})` : "Doc-only SOP"}`
-      );
-      if (preview.overlaps.length > 0) {
-        console.log("\n--- Local Overlap Warnings ---");
-        for (const o of preview.overlaps) {
-          console.log(`  [OVERLAP] ${o.reason}`);
+      if (!asJson) {
+        console.log(
+          `\n=== Pre-Install Gate: ${preview.skillName} (${preview.repo}${preview.subpath ? "/" + preview.subpath : ""}) ===`
+        );
+        console.log(
+          `Track: ${preview.trackUsed} (${preview.remoteVersion ?? preview.remoteCommitSha}) | Files: ${preview.fileCount} | Lines: ${preview.lineCount} | Type: ${preview.hasScripts ? `Scripted (${preview.scriptFiles.length})` : "Doc-only SOP"}`
+        );
+        if (preview.overlaps.length > 0) {
+          console.log("\n--- Local Overlap Warnings ---");
+          for (const o of preview.overlaps) {
+            console.log(`  [OVERLAP] ${o.reason}`);
+          }
         }
-      }
-      if (preview.risks.length > 0) {
-        console.log("\n--- Risk Highlights ---");
-        for (const r of preview.risks) {
-          console.log(`  [${r.severity}] ${r.file} — ${r.summary}`);
+        if (preview.risks.length > 0) {
+          console.log("\n--- Risk Highlights ---");
+          for (const r of preview.risks) {
+            console.log(`  [${r.severity}] ${r.file} — ${r.summary}`);
+          }
+        } else {
+          console.log("[SAFE] Zero risk findings.");
         }
-      } else {
-        console.log("[SAFE] Zero risk findings.");
-      }
-      if (preview.lintWarnings.length > 0) {
-        console.log("\n--- Pre-Flight Lint Warnings ---");
-        for (const w of preview.lintWarnings) console.log(`  [LINT] ${w}`);
+        if (preview.lintWarnings.length > 0) {
+          console.log("\n--- Pre-Flight Lint Warnings ---");
+          for (const w of preview.lintWarnings) console.log(`  [LINT] ${w}`);
+        }
       }
 
       if (!confirmed) {
@@ -756,10 +1104,16 @@ async function main(): Promise<void> {
         subpath: preview.subpath,
         agents,
         overwrite,
+        expectedCommitSha: preview.remoteCommitFullSha,
       });
       if (!res.installed) {
-        console.error(`[BLOCKED] ${res.message}`);
+        if (asJson) console.log(JSON.stringify(res, null, 2));
+        else console.error(`[BLOCKED] ${res.message}`);
         process.exitCode = 1;
+        return;
+      }
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
         return;
       }
       console.log(`\n[INSTALLED] ${res.message}`);
@@ -769,10 +1123,16 @@ async function main(): Promise<void> {
     case "update": {
       const updateAll = Boolean(flags.all);
       const force = Boolean(flags.force);
+      const riskAcknowledged = Boolean(flags.yes);
+      // --all without --yes is preview-only: enumerate, never write.
+      const effectiveDryRun = dryRun || (updateAll && !riskAcknowledged);
       if (!updateAll && rest.length === 0) {
-        console.error("Usage: skill-master update <name...> | --all [--force] [--dry-run]");
-        process.exitCode = 1;
+        console.error("Usage: skill-master update <name...> | --all [--force] [--dry-run] [--yes]");
+        process.exitCode = 2;
         return;
+      }
+      if (effectiveDryRun && !dryRun) {
+        console.log("[INFO] update --all without --yes: preview only, nothing will be written. Pass --yes to apply.");
       }
       const report = scanWorkspace(paths);
       let targetNames: string[] = [];
@@ -791,7 +1151,8 @@ async function main(): Promise<void> {
               .filter((s) => s.source.repo?.toLowerCase() === arg.toLowerCase())
               .map((s) => s.name);
             if (suiteMatches.length === 0) {
-              console.log(`[MISSING] No skills found for suite repo: ${arg}`);
+              console.error(`[MISSING] No skills found for suite repo: ${arg}`);
+              process.exitCode = 1;
             } else {
               console.log(`[SUITE] Expanded ${arg} -> ${suiteMatches.length} skills`);
               targetNames.push(...suiteMatches);
@@ -801,23 +1162,53 @@ async function main(): Promise<void> {
           }
         }
       }
+      const updateResults: Array<Awaited<ReturnType<typeof applySkillUpdate>>> = [];
+      const updateMissing: string[] = [];
+      const updateErrors: Array<{ skill: string; error: string }> = [];
       for (const name of targetNames) {
         const sk = report.skills.find((s) => s.name === name);
         if (!sk) {
-          console.log(`[MISSING] Skill not found: ${name}`);
+          updateMissing.push(name);
+          if (!asJson) console.error(`[MISSING] Skill not found: ${name}`);
           continue;
         }
-        const res = await applySkillUpdate(sk, paths, { force, dryRun });
-        console.log(`[${res.updated ? "UPDATED" : "INFO"}] ${res.skill}: ${res.message}`);
-        if (res.snapshotPaths.length > 0) console.log(`         snapshot(s): ${res.snapshotPaths.join(", ")}`);
-        if (res.preservedConfigs.length > 0) {
-          console.log(`         preserved: ${res.preservedConfigs.join(", ")}`);
+        try {
+          const res = await applySkillUpdate(sk, paths, { force, dryRun: effectiveDryRun, riskAcknowledged });
+          updateResults.push(res);
+          if (res.blockedByRisk) {
+            if (!asJson) console.error(`[BLOCKED] ${res.skill}: ${res.message}`);
+          } else if (!asJson) {
+            console.log(`[${res.updated ? "UPDATED" : "INFO"}] ${res.skill}: ${res.message}`);
+            if (res.snapshotPaths.length > 0) console.log(`         snapshot(s): ${res.snapshotPaths.join(", ")}`);
+            if (res.preservedConfigs.length > 0) {
+              console.log(`         preserved: ${res.preservedConfigs.join(", ")}`);
+            }
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          updateErrors.push({ skill: name, error: msg });
+          if (!asJson) console.error(`[ERROR] ${name}: ${msg}`);
         }
+      }
+      if (asJson) {
+        console.log(JSON.stringify({ results: updateResults, missing: updateMissing, errors: updateErrors }, null, 2));
+      }
+      if (
+        updateMissing.length > 0 ||
+        updateErrors.length > 0 ||
+        updateResults.some((r) => r.blockedByRisk || (!r.updated && !effectiveDryRun && !r.message.startsWith("[DRY-RUN]")))
+      ) {
+        process.exitCode = 1;
       }
       return;
     }
 
     case "ui": {
+      if (typeof flags.port === "string" && (!/^\d+$/.test(flags.port.trim()) || Number(flags.port) < 0 || Number(flags.port) > 65535)) {
+        console.error(`Invalid --port "${flags.port}". Expected an integer between 0 and 65535.`);
+        process.exitCode = 2;
+        return;
+      }
       const port = typeof flags.port === "string" ? Number(flags.port) : 4789;
       const { url } = await startWebServer(paths, port);
       printBanner();
@@ -832,12 +1223,31 @@ async function main(): Promise<void> {
 
     default:
       console.error(`Unknown command: ${cmd}`);
-      printHelp();
-      process.exitCode = 1;
+      printHelp(true);
+      process.exitCode = 2;
   }
 }
 
-main().catch((err) => {
-  console.error("Error:", err instanceof Error ? err.message : String(err));
-  process.exitCode = 1;
-});
+function resolveCanonicalEntry(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  let canonical = resolved;
+  try {
+    canonical = fs.realpathSync(resolved);
+  } catch {
+    canonical = resolved;
+  }
+  return process.platform === "win32" ? canonical.toLowerCase() : canonical;
+}
+
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  resolveCanonicalEntry(process.argv[1]) === resolveCanonicalEntry(fileURLToPath(import.meta.url));
+
+if (isDirectRun) {
+  main().catch((err) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("Error:", msg);
+    // Usage/argument errors exit 2; operational failures exit 1.
+    process.exitCode = /未知参数|缺少值|布尔开关|未知 Agent ID|--agent|不能为空|Invalid --/.test(msg) ? 2 : 1;
+  });
+}

@@ -4,19 +4,45 @@
    ========================================================================== */
 
 const AGENT_INFO = {
-  agents: { label: "Antigravity", color: "#5b6ef5" },
+  agents: { label: "Antigravity", color: "#4f64e8" },
   claude: { label: "Claude Code", color: "#d97757" },
   codex: { label: "Codex", color: "#10a37f" },
   gemini: { label: "Gemini CLI", color: "#3b82f6" },
+  cursor: { label: "Cursor", color: "#6366f1" },
+  windsurf: { label: "Windsurf", color: "#06b6d4" },
+  opencode: { label: "OpenCode", color: "#8b5cf6" },
+  copilot: { label: "GitHub Copilot", color: "#6e40c9" },
+  openclaw: { label: "OpenClaw", color: "#f97316" },
+  cline: { label: "Cline", color: "#0ea5e9" },
+  roo: { label: "Roo Code", color: "#ec4899" },
+  kiro: { label: "Kiro", color: "#7c3aed" },
 };
 
-const AGENT_TITLES = {
-  all: "全部空间",
-  claude: "Claude Code 空间",
-  codex: "Codex 空间",
-  agents: "Antigravity 空间",
-  gemini: "Gemini CLI 空间",
+const SIGNAL_LABELS = {
+  "skills-dir": "技能目录",
+  "home-dir": "配置目录",
+  "cli-bin": "命令行",
+  "custom-config": "自定义配置",
 };
+
+function getAgentMeta(id) {
+  const detected = state.report?.agents?.find((a) => a.id === id);
+  if (detected) return { label: detected.label, color: detected.color };
+  return AGENT_INFO[id] ?? { label: id, color: "#64748b" };
+}
+
+function getAgentSpaceTitle(id) {
+  if (!id || id === "all") return "全部空间";
+  return `${getAgentMeta(id).label} 空间`;
+}
+
+function formatAgentTooltip(agent) {
+  const sigs = (agent.signals || [])
+    .map((s) => (s === "cli-bin" && agent.cliFound ? `CLI (${agent.cliFound})` : SIGNAL_LABELS[s] || s))
+    .join(" · ");
+  const header = sigs ? `已自动发现：${sigs}` : "技能目录";
+  return `${header}\n${agent.skillsDir}`;
+}
 
 const OWNER_LABELS = {
   "npx-skills": "npx skills",
@@ -24,8 +50,8 @@ const OWNER_LABELS = {
   "local-dev-repo": "本地 Git 仓",
   "app-bundled": "软件自带",
   "git-clone": "Git Clone",
-  "github-bound": "GitHub 绑定",
-  untracked: "未绑定源",
+  "github-bound": "GitHub 关联",
+  untracked: "未关联源",
 };
 
 const DIFF_LABELS = {
@@ -40,7 +66,7 @@ const UPDATE_LABELS = {
   "update-available": { label: "有新版", cls: "pill update-ready" },
   "local-modified": { label: "本地已改", cls: "pill warn" },
   "up-to-date": { label: "已是最新", cls: "pill tool-on" },
-  untracked: { label: "未绑定源", cls: "pill" },
+  untracked: { label: "未关联源", cls: "pill" },
   "local-owned": { label: "本地自管", cls: "pill" },
   error: { label: "检查失败", cls: "pill danger" },
 };
@@ -56,7 +82,7 @@ const VIEW_TITLES = {
   skills: null, // uses AGENT_TITLES[state.agent]
   stashed: "暂存柜",
   heatmap: "近 30 天调用统计",
-  updates: "更新与回滚",
+  updates: "升级与回滚",
   doctor: "健康体检",
   install: "安装技能",
 };
@@ -70,6 +96,7 @@ const state = {
   filter: "all",
   doctorCategory: "all",
   agent: "all",
+  installTargetAgent: null,
   sort: "active-first",
   groupMode: "suite",
   expandedSuites: new Set(),
@@ -81,6 +108,8 @@ const state = {
   lastUndo: null,
   theme: "mist",
   checkingUpdates: false,
+  applyingUpdates: false,
+  togglingSkills: false,
   hasFullUpdateCheck: false,
   updateCheckSeq: 0,
   updatesError: null,
@@ -90,8 +119,8 @@ const state = {
   cmdItems: [],
 };
 
-const ICON_CHEVRON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`;
-const ICON_CHECK_CIRCLE = `<span class="inline-status-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg></span>`;
+const ICON_CHEVRON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`;
+const ICON_CHECK_CIRCLE = `<span class="inline-status-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg></span>`;
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -100,7 +129,44 @@ function esc(s) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** Only allow https links to known GitHub hosts for any server-supplied URL. */
+function safeUrl(raw) {
+  try {
+    const u = new URL(String(raw ?? ""));
+    if (u.protocol !== "https:") return "#";
+    if (!["github.com", "api.github.com", "raw.githubusercontent.com"].includes(u.hostname)) return "#";
+    return u.toString();
+  } catch {
+    return "#";
+  }
+}
+
+const TELEMETRY_AGENT_IDS = new Set(["claude", "codex", "agents"]);
+
+function isTelemetryAgent(agentId) {
+  return TELEMETRY_AGENT_IDS.has(agentId);
+}
+
+function getScopedHits(sk, agentId = state.view === "skills" ? state.agent : "all") {
+  if (agentId && agentId !== "all") {
+    if (!isTelemetryAgent(agentId)) return undefined;
+    if (typeof sk.hits30d !== "number") return undefined;
+    return sk.hitsByAgent?.[agentId] ?? 0;
+  }
+  return typeof sk.hits30d === "number" ? sk.hits30d : undefined;
+}
+
+function isColdSkillInScope(sk, isScoped, agentId) {
+  if (isScoped && agentId) {
+    if (!isTelemetryAgent(agentId)) return false;
+    if (typeof sk.hits30d !== "number") return false;
+    return (sk.hitsByAgent?.[agentId] ?? 0) === 0;
+  }
+  return (sk.hits30d ?? 0) === 0;
 }
 
 function needsBinding(sk) {
@@ -242,6 +308,7 @@ function updateToastLift() {
 function hideToast() {
   const el = $("#toast");
   if (!el) return;
+  clearTimeout(showToast._timer);
   state.lastUndo = null;
   if (el.contains(document.activeElement)) {
     document.activeElement.blur();
@@ -267,13 +334,41 @@ function showToast(msg, undoAction = null) {
     requestAnimationFrame(() => { sr.textContent = msg; });
   }
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => {
-    hideToast();
-  }, undoAction ? 8000 : 3400);
+  const duration = undoAction ? 10000 : 3400;
+  showToast._duration = duration;
+  const armTimer = () => {
+    clearTimeout(showToast._timer);
+    showToast._timer = setTimeout(() => hideToast(), showToast._duration || duration);
+  };
+  showToast._armTimer = armTimer;
+  if (!el.dataset.pauseWired) {
+    el.dataset.pauseWired = "1";
+    const pause = () => clearTimeout(showToast._timer);
+    const resume = () => {
+      if (el.classList.contains("is-visible")) showToast._armTimer?.();
+    };
+    el.addEventListener("mouseenter", pause);
+    el.addEventListener("focusin", pause);
+    el.addEventListener("mouseleave", resume);
+    el.addEventListener("focusout", resume);
+  }
+  armTimer();
 }
 
-async function api(url, opts) {
-  const res = await fetch(url, opts);
+async function api(url, opts = {}) {
+  const { timeoutMs = 30000, allowOkFalse = false, ...fetchOpts } = opts || {};
+  if (!fetchOpts.signal && typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    fetchOpts.signal = AbortSignal.timeout(timeoutMs);
+  }
+  let res;
+  try {
+    res = await fetch(url, fetchOpts);
+  } catch (err) {
+    if (err && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new Error(`请求超时（${url}，${Math.round(timeoutMs / 1000)} 秒无响应），请稍后重试`);
+    }
+    throw err;
+  }
   const raw = await res.text();
   let data = null;
   try {
@@ -286,7 +381,11 @@ async function api(url, opts) {
     );
   }
   if (!res.ok || data.ok === false) {
-    throw new Error(data.error || `请求失败 (${res.status})`);
+    if (allowOkFalse && res.ok) return data;
+    const err = new Error(data.error || `请求失败 (${res.status})`);
+    err.data = data;
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -325,7 +424,7 @@ function syncMobileSidebarState(open = false, { restoreFocus = false } = {}) {
     menuBtn?.setAttribute("aria-expanded", "false");
     if (canvas) canvas.inert = false;
     if (topbar) topbar.inert = false;
-    if (dock) dock.inert = state.selected.size === 0;
+    if (dock) dock.inert = isBackgroundInertRequired() || state.selected.size === 0;
     return;
   }
   if (!open && sidebar.contains(document.activeElement)) {
@@ -338,7 +437,7 @@ function syncMobileSidebarState(open = false, { restoreFocus = false } = {}) {
   menuBtn?.setAttribute("aria-expanded", String(open));
   if (canvas) canvas.inert = open;
   if (topbar) topbar.inert = open;
-  if (dock) dock.inert = open || state.selected.size === 0;
+  if (dock) dock.inert = open || isBackgroundInertRequired() || state.selected.size === 0;
 
   if (open && !wasOpen) {
     requestAnimationFrame(() => $("#btn-mobile-close")?.focus());
@@ -381,10 +480,16 @@ function setArcTheme(themeName, persist = true, animate = true) {
   state.theme = next;
   document.documentElement.dataset.theme = next;
   shell.dataset.theme = next;
+  const themeColorMeta = $("#meta-theme-color");
+  if (themeColorMeta) {
+    const pageBgs = { mist: "#e9ecf1", periwinkle: "#dde3f6", sunset: "#f2d5c9", glacier: "#d8ecf3", midnight: "#14161f", ember: "#121217" };
+    themeColorMeta.setAttribute("content", pageBgs[next] || pageBgs.mist);
+  }
   document.querySelectorAll("#theme-dots .space-dot-btn").forEach((b) => {
     const isActive = b.dataset.theme === next;
     b.classList.toggle("active", isActive);
     b.setAttribute("aria-checked", String(isActive));
+    b.tabIndex = isActive ? 0 : -1;
   });
 
   if (veil && veil.classList.contains("is-fading")) {
@@ -426,6 +531,7 @@ function initPersistedAppearance() {
   WIDE_INSPECTOR_MQ?.addEventListener?.("change", () => {
     const card = $("#peek-modal .peek-card");
     if (card) card.setAttribute("aria-modal", String(!isWideInspectorLayout()));
+    syncModalBackgroundInert();
     syncAllSlidingPills(true);
   });
 
@@ -448,36 +554,120 @@ function initPersistedAppearance() {
 /* ============================================================
    INITIAL DATA LOAD
    ============================================================ */
+let loadScanSeq = 0;
+
 async function loadScan() {
+  const seq = ++loadScanSeq;
   const [scanData, snapData, telData] = await Promise.all([
     api("/api/scan"),
     api("/api/snapshots").catch(() => ({ snapshots: [] })),
     api("/api/telemetry").catch(() => ({ summary: null })),
   ]);
-  state.report = scanData;
+  if (seq !== loadScanSeq) return; // stale response superseded by a newer scan
+  const report = scanData.report ?? scanData;
+  if (!report || !Array.isArray(report.skills) || !report.summary) {
+    throw new Error("服务返回了不完整的扫描数据，请重启 sm ui 后重试");
+  }
+  state.report = report;
   state.snapshots = snapData.snapshots || [];
   state.telemetry = telData.summary || null;
   state.selected.clear();
+  const chkAll = $("#check-all");
+  if (chkAll) {
+    chkAll.checked = false;
+    chkAll.indeterminate = false;
+  }
   renderAll();
+  updateBatchDock();
   if (state.drawerSkill) {
     openDrawer(state.drawerSkill);
   }
 }
 
+function renderInitialLoadError(err) {
+  const list = $("#skills-list");
+  if (list) {
+    list.removeAttribute("aria-busy");
+    list.innerHTML = `
+      <div class="empty-state">
+        加载本机技能列表失败：${esc(err?.message ?? err)}
+        <div style="margin-top:12px">
+          <button type="button" class="btn btn-primary btn-sm" data-retry-scan="1">重试加载</button>
+        </div>
+      </div>
+    `;
+  }
+  const meta = $("#list-meta");
+  if (meta) meta.textContent = "加载失败";
+}
+
+function focusKeyForElement(el) {
+  if (!el || !(el instanceof HTMLElement)) return null;
+  const escAttr = (v) => String(v).replace(/["\\]/g, "\\$&");
+  if (el.dataset.toggleSkill) {
+    return el.dataset.toggleAgent
+      ? `[data-toggle-skill="${escAttr(el.dataset.toggleSkill)}"][data-toggle-agent="${escAttr(el.dataset.toggleAgent)}"]`
+      : `[data-toggle-skill="${escAttr(el.dataset.toggleSkill)}"]`;
+  }
+  if (el.dataset.openDrawer) return `button[data-open-drawer="${escAttr(el.dataset.openDrawer)}"]`;
+  if (el.dataset.name) return `input[data-name="${escAttr(el.dataset.name)}"]`;
+  if (el.dataset.doctorFix) return `[data-doctor-fix="${escAttr(el.dataset.doctorFix)}"]`;
+  if (el.id) return `#${CSS.escape ? CSS.escape(el.id) : el.id}`;
+  return null;
+}
+
+function restoreFocusByKey(key) {
+  if (!key) return;
+  try {
+    const target = document.querySelector(key);
+    if (target && typeof target.focus === "function") target.focus();
+  } catch {
+    // ignore invalid selector / detached node
+  }
+}
+
 function renderAll() {
   if (!state.report) return;
-  renderSidebarAndHeader();
-  renderSidebarSuites();
-  renderWhisperStrip();
-  renderSkillsList();
-  renderHeatmapView();
-  renderUpdatesView();
-  renderDoctorView();
+  const focusKey = focusKeyForElement(document.activeElement);
+  const partitions = [
+    ["sidebar", renderSidebarAndHeader],
+    ["suites", renderSidebarSuites],
+    ["whisper", renderWhisperStrip],
+    ["skills", renderSkillsList],
+    ["heatmap", renderHeatmapView],
+    ["updates", renderUpdatesView],
+    ["doctor", renderDoctorView],
+  ];
+  activeScopeCache = null;
+  renderAllScopeMemo = true;
+  try {
+  for (const [name, fn] of partitions) {
+    try {
+      fn();
+    } catch (err) {
+      console.error(`[render:${name}]`, err);
+      if (name === "skills") {
+        const list = $("#skills-list");
+        if (list) {
+          list.removeAttribute("aria-busy");
+          list.innerHTML = `<div class="empty-state">列表渲染失败：${esc(err?.message ?? err)}<div style="margin-top:12px"><button type="button" class="btn btn-primary btn-sm" data-retry-scan="1">重试加载</button></div></div>`;
+        }
+      }
+    }
+  }
+  } finally {
+    renderAllScopeMemo = false;
+    activeScopeCache = null;
+  }
+  // InnerHTML rebuilds destroy the focused node; restore it by stable data key.
+  if (focusKey && (document.activeElement === document.body || !document.activeElement)) {
+    restoreFocusByKey(focusKey);
+  }
 }
 
 function updateCanvasTitle() {
   const custom = VIEW_TITLES[state.view];
-  const nextTitle = custom ?? (AGENT_TITLES[state.agent] || "全部空间");
+  const nextTitle = custom ?? getAgentSpaceTitle(state.agent);
   const h1 = $("#page-title");
   if (h1.textContent !== nextTitle) {
     h1.textContent = nextTitle;
@@ -492,9 +682,64 @@ function updateCanvasTitle() {
   }
 }
 
+let activeScopeCache = null;
+let renderAllScopeMemo = false;
+
+function getSpaceScope() {
+  if (activeScopeCache) return activeScopeCache;
+  const computed = computeSpaceScope();
+  if (renderAllScopeMemo) activeScopeCache = computed;
+  return computed;
+}
+
+function computeSpaceScope() {
+  const allSkills = state.report?.skills || [];
+  const allDefects = state.report?.defects || [];
+  const isScoped = state.view === "skills" && state.agent !== "all";
+  const agentId = isScoped ? state.agent : null;
+  const skills = isScoped
+    ? allSkills.filter((sk) => sk.activeAgents.includes(agentId) || sk.stashedAgents.includes(agentId))
+    : allSkills;
+  const activeCount = isScoped
+    ? skills.filter((sk) => sk.activeAgents.includes(agentId)).length
+    : (state.report?.summary?.activeUnique ?? 0);
+  const stashedCount = isScoped
+    ? skills.filter((sk) => sk.stashedAgents.includes(agentId)).length
+    : allSkills.filter((sk) => sk.stashedAgents.length > 0).length;
+  const trackedCount = isScoped
+    ? skills.filter(
+        (sk) => sk.source.kind === "github" || sk.source.kind === "git" || sk.owner === "local-dev-repo"
+      ).length
+    : (state.report?.summary?.trackedSources ?? 0);
+  const unboundCount = skills.filter(needsBinding).length;
+  const coldActive = skills.filter((sk) => {
+    const isOn = isScoped ? sk.activeAgents.includes(agentId) : sk.activeAgents.length > 0;
+    return isOn && isColdSkillInScope(sk, isScoped, agentId);
+  });
+  const defects = isScoped ? allDefects.filter((d) => d.agent === agentId) : allDefects;
+  const defectsHigh = defects.filter((d) => d.severity === "HIGH").length;
+  const agentRecord = isScoped ? (state.report?.agents || []).find((a) => a.id === agentId) : null;
+  return {
+    isScoped,
+    agentId,
+    agentRecord,
+    skills,
+    totalCount: skills.length,
+    activeCount,
+    stashedCount,
+    trackedCount,
+    unboundCount,
+    coldActive,
+    defects,
+    defectsHigh,
+  };
+}
+
 function updateCanvasActions() {
   if (!state.report) return;
-  const unboundCount = state.report.skills.filter(needsBinding).length;
+  const scope = getSpaceScope();
+  const globalUnboundCount = state.report.skills.filter(needsBinding).length;
+  const unboundCount = state.view === "skills" ? scope.unboundCount : globalUnboundCount;
   const availCount = state.updates.filter((u) => u.status === "update-available").length;
   const fixableDefects = getAutoFixableDefects();
 
@@ -506,6 +751,8 @@ function updateCanvasActions() {
   const refreshBtn = $("#btn-refresh");
 
   const v = state.view;
+  const isEmptyAgentSpace = v === "skills" && scope.isScoped && scope.totalCount === 0;
+
   discBtn.hidden = !(unboundCount > 0 && (v === "skills" || v === "updates"));
   discBtn.textContent = `查找仓库 (${unboundCount})`;
 
@@ -521,7 +768,7 @@ function updateCanvasActions() {
   updAllBtn.hidden = !(v === "updates" && availCount > 0);
   updAllBtn.textContent = `全部升级 (${availCount})`;
 
-  chkBtn.hidden = !(v === "skills" || v === "updates");
+  chkBtn.hidden = !(v === "updates" || (v === "skills" && !isEmptyAgentSpace));
   chkBtn.className = v === "updates" && availCount > 0 ? "pill-btn" : "pill-btn primary";
 
   refreshBtn.hidden = v === "install";
@@ -541,49 +788,141 @@ function getAutoFixableDefects() {
   return list;
 }
 
-function renderSidebarAndHeader() {
-  const s = state.report.summary;
-  setCounterText($("#nav-count-skills"), s.totalUnique);
-  setCounterText($("#side-agent-all"), s.activeUnique);
-  setCounterText($("#side-agent-agents"), s.byAgentActive.agents);
-  setCounterText($("#side-agent-claude"), s.byAgentActive.claude);
-  setCounterText($("#side-agent-codex"), s.byAgentActive.codex);
-  setCounterText($("#side-agent-gemini"), s.byAgentActive.gemini);
+function renderDetectedAgentSpaces() {
+  const grid = $("#fav-agents");
+  const extraEl = $("#extra-agents-list");
+  if (!grid || !extraEl) return;
 
-  const hasGeminiSkills = state.report.skills.some(
-    (sk) => sk.activeAgents.includes("gemini") || sk.stashedAgents.includes("gemini")
+  const allAgents = state.report?.agents || [];
+  const visible = allAgents.filter((a) => a.detected || a.id === state.agent);
+
+  // Put active-skill agents first (preserving provider priority), then detected 0-skill agents
+  const ordered = [...visible].sort((a, b) => {
+    const aHas = a.activeCount + a.stashedCount > 0 ? 1 : 0;
+    const bHas = b.activeCount + b.stashedCount > 0 ? 1 : 0;
+    if (aHas !== bHas) return bHas - aHas;
+    return 0;
+  });
+
+  const primary = ordered.slice(0, 3);
+  const extra = ordered.slice(3);
+  const activeUnique = state.report?.summary?.activeUnique ?? 0;
+
+  const showSpaceActive = state.view === "skills";
+  grid.innerHTML =
+    `
+      <button type="button" class="fav-tile ${showSpaceActive && state.agent === "all" ? "active" : ""}" data-agent="all" aria-pressed="${showSpaceActive && state.agent === "all"}" title="查看所有已发现工具中的技能">
+        <div class="fav-top">
+          <span class="fav-mark" data-mark="all" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          </span>
+          <span class="fav-cnt" id="side-agent-all">${activeUnique}</span>
+        </div>
+        <span class="fav-name">全部空间</span>
+      </button>
+    ` +
+    primary
+      .map(
+        (a) => `
+          <button type="button" class="fav-tile ${showSpaceActive && state.agent === a.id ? "active" : ""}" data-agent="${esc(a.id)}" aria-pressed="${showSpaceActive && state.agent === a.id}" title="${esc(formatAgentTooltip(a))}">
+            <div class="fav-top">
+              <span class="fav-mark" aria-hidden="true"><i class="fav-dot" style="background:${esc(a.color)}"></i></span>
+              <span class="fav-cnt">${a.activeCount}</span>
+            </div>
+            <span class="fav-name">${esc(a.label)}</span>
+          </button>
+        `
+      )
+      .join("");
+
+  if (extra.length === 0) {
+    extraEl.hidden = true;
+    extraEl.innerHTML = "";
+  } else {
+    extraEl.hidden = false;
+    extraEl.innerHTML = extra
+      .map(
+        (a) => `
+          <button type="button" class="extra-agent-btn ${showSpaceActive && state.agent === a.id ? "active" : ""}" data-agent="${esc(a.id)}" aria-pressed="${showSpaceActive && state.agent === a.id}" title="${esc(formatAgentTooltip(a))}">
+            <span class="extra-agent-dot" style="background:${esc(a.color)}" aria-hidden="true"></span>
+            <span style="flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.label)}</span>
+            <span class="fav-cnt">${a.activeCount}</span>
+          </button>
+        `
+      )
+      .join("");
+  }
+}
+
+function renderHeaderMetaAndFilters() {
+  if (!state.report) return;
+  const scope = getSpaceScope();
+
+  setCounterText($("#meta-active"), scope.activeCount);
+  setCounterText($("#meta-stashed"), scope.stashedCount);
+  $("#meta-goto-stashed").style.color = scope.stashedCount > 0 ? "var(--accent)" : "var(--muted)";
+  setCounterText(
+    $("#meta-tracked"),
+    scope.totalCount > 0 ? `${scope.trackedCount}/${scope.totalCount}` : "0"
   );
-  $("#btn-agent-gemini").hidden = !hasGeminiSkills && state.agent !== "gemini";
 
-  const stashedAnyCount = state.report.skills.filter((sk) => sk.stashedAgents.length > 0).length;
-  setCounterText($("#meta-active"), s.activeUnique);
-  setCounterText($("#meta-stashed"), stashedAnyCount);
-  $("#meta-goto-stashed").style.color = stashedAnyCount > 0 ? "var(--accent)" : "var(--muted)";
-  setCounterText($("#meta-tracked"), `${s.trackedSources}/${s.totalUnique}`);
-
-  const totalDefects = s.defectsHigh + s.defectsMedium + s.defectsLow;
+  const scopedDefectCount = scope.defects.length;
   const metaHealth = $("#meta-health");
   metaHealth.textContent =
-    s.defectsHigh > 0 ? `${s.defectsHigh} 高危` : totalDefects > 0 ? `${totalDefects} 项提示` : "全健康";
+    scope.defectsHigh > 0
+      ? `${scope.defectsHigh} 高危`
+      : scopedDefectCount > 0
+        ? `${scopedDefectCount} 项提示`
+        : "全健康";
   metaHealth.style.color =
-    s.defectsHigh > 0 ? "var(--danger)" : totalDefects > 0 ? "var(--warn)" : "var(--ok)";
-
-  const stashedNav = $("#nav-count-stashed");
-  setCounterText(stashedNav, stashedAnyCount);
-  stashedNav.hidden = stashedAnyCount === 0;
+    scope.defectsHigh > 0 ? "var(--danger)" : scopedDefectCount > 0 ? "var(--warn)" : "var(--ok)";
 
   const stashTab = document.querySelector('#status-filters .arc-tab[data-filter="stashed"]');
   if (stashTab) {
-    stashTab.hidden = stashedAnyCount === 0 && state.filter !== "stashed";
-    stashTab.textContent = stashedAnyCount > 0 ? `已暂存 (${stashedAnyCount})` : "已暂存";
+    stashTab.hidden = scope.stashedCount === 0 && state.filter !== "stashed";
+    stashTab.textContent = scope.stashedCount > 0 ? `已暂存 (${scope.stashedCount})` : "已暂存";
   }
 
-  const unboundCount = state.report.skills.filter(needsBinding).length;
   const untrackedTab = document.querySelector('#status-filters .arc-tab[data-filter="untracked"]');
   if (untrackedTab) {
-    untrackedTab.hidden = unboundCount === 0 && state.filter !== "untracked";
-    untrackedTab.textContent = unboundCount > 0 ? `未关联仓库 (${unboundCount})` : "未关联仓库";
+    untrackedTab.hidden = scope.unboundCount === 0 && state.filter !== "untracked";
+    untrackedTab.textContent = scope.unboundCount > 0 ? `未关联仓库 (${scope.unboundCount})` : "未关联仓库";
   }
+
+  const hasTelemetry = Boolean(state.report.telemetryUpdatedAt);
+  const coldTab = document.querySelector('#status-filters .arc-tab[data-filter="cold"]');
+  if (coldTab) {
+    coldTab.hidden = (!hasTelemetry || scope.coldActive.length === 0) && state.filter !== "cold";
+    coldTab.textContent = `30天未用 (${scope.coldActive.length})`;
+  }
+
+  // Expose selected state to assistive tech (visual .active alone is not enough)
+  document.querySelectorAll("#status-filters .arc-tab").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.filter === state.filter));
+  });
+  document.querySelectorAll("#group-mode-toggle .arc-tab").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.groupMode === state.groupMode));
+  });
+  document.querySelectorAll("#doctor-category-filters .arc-tab").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.docCat === state.doctorCategory));
+  });
+
+  updateCanvasTitle();
+  updateCanvasActions();
+  syncAllSlidingPills();
+}
+
+function renderSidebarAndHeader() {
+  const s = state.report.summary;
+  setCounterText($("#nav-count-skills"), s.totalUnique);
+  renderDetectedAgentSpaces();
+
+  const globalStashedCount = state.report.skills.filter((sk) => sk.stashedAgents.length > 0).length;
+  const globalDefectsCount = s.defectsHigh + s.defectsMedium + s.defectsLow;
+
+  const stashedNav = $("#nav-count-stashed");
+  setCounterText(stashedNav, globalStashedCount);
+  stashedNav.hidden = globalStashedCount === 0;
 
   const availCount = state.updates.filter((u) => u.status === "update-available").length;
   const updNav = $("#nav-count-updates");
@@ -593,18 +932,10 @@ function renderSidebarAndHeader() {
   updDot.hidden = availCount === 0;
 
   const defNav = $("#nav-count-defects");
-  setCounterText(defNav, totalDefects);
-  defNav.hidden = totalDefects === 0;
+  setCounterText(defNav, globalDefectsCount);
+  defNav.hidden = globalDefectsCount === 0;
 
   const hasTelemetry = Boolean(state.report.telemetryUpdatedAt);
-  const coldActive = state.report.skills.filter(
-    (sk) => sk.activeAgents.length > 0 && (sk.hits30d ?? 0) === 0
-  );
-  const coldTab = document.querySelector('#status-filters .arc-tab[data-filter="cold"]');
-  if (coldTab) {
-    coldTab.hidden = (!hasTelemetry || coldActive.length === 0) && state.filter !== "cold";
-    coldTab.textContent = `30天未用 (${coldActive.length})`;
-  }
   const hmNav = $("#nav-count-heatmap");
   if (hmNav) {
     const totalHits = state.telemetry?.totalHits ?? 0;
@@ -612,9 +943,7 @@ function renderSidebarAndHeader() {
     setCounterText(hmNav, totalHits);
   }
 
-  updateCanvasTitle();
-  updateCanvasActions();
-  syncAllSlidingPills();
+  renderHeaderMetaAndFilters();
 }
 
 function getSuiteKey(sk) {
@@ -622,6 +951,16 @@ function getSuiteKey(sk) {
   if (sk.owner === "local-dev-repo" && sk.source?.url) {
     const m = sk.source.url.match(/[\\/]Dev[\\/][^\\/]+[\\/]([^\\/]+)/i);
     if (m) return `local:${m[1]}`;
+    const normalized = String(sk.source.url).replace(/\\/g, "/").replace(/\/+$/g, "");
+    const skillsIdx = normalized.toLowerCase().lastIndexOf("/skills/");
+    if (skillsIdx > 0) {
+      const before = normalized.slice(0, skillsIdx);
+      const rootSeg = before.split("/").filter(Boolean).pop();
+      if (rootSeg) return `local:${rootSeg}`;
+    }
+    const segs = normalized.split("/").filter(Boolean);
+    if (segs.length >= 2) return `local:${segs[segs.length - 2]}`;
+    if (segs.length === 1) return `local:${segs[0]}`;
   }
   return null;
 }
@@ -633,6 +972,7 @@ function getSuiteDisplayName(key) {
 }
 
 function renderSidebarSuites() {
+  if (!state.report) return;
   const section = $("#sidebar-suites-section");
   const el = $("#sidebar-suites");
   const buckets = new Map();
@@ -679,6 +1019,7 @@ function invalidateUpdatesFor(names) {
 }
 
 function renderWhisperStrip() {
+  if (!state.report) return;
   const strip = $("#whisper-strip");
   const textEl = $("#whisper-text");
   const actBtn = $("#whisper-action");
@@ -688,7 +1029,18 @@ function renderWhisperStrip() {
     return;
   }
 
-  const avail = state.updates.filter((u) => u.status === "update-available");
+  let avail = state.updates.filter((u) => u.status === "update-available");
+  if (state.view === "skills" && state.agent !== "all") {
+    const scopeNames = new Set(
+      (state.report.skills || [])
+        .filter(
+          (sk) =>
+            sk.activeAgents.includes(state.agent) || sk.stashedAgents.includes(state.agent)
+        )
+        .map((sk) => sk.name)
+    );
+    avail = avail.filter((u) => scopeNames.has(u.name));
+  }
 
   if (avail.length > 0) {
     const sample = avail
@@ -714,24 +1066,35 @@ function renderWhisperStrip() {
    SKILLS LIBRARY LIST (ARC BORDERLESS ROWS & SUITES)
    ============================================================ */
 function getFilteredSkills() {
+  if (!state.report) return [];
   const q = state.search.trim().toLowerCase();
+  const isStashedView = state.view === "stashed";
+  const effectiveAgent = isStashedView ? "all" : state.agent;
+  const effectiveFilter = isStashedView ? "stashed" : state.filter;
+
   const list = state.report.skills.filter((sk) => {
-    if (state.agent !== "all") {
-      if (!sk.activeAgents.includes(state.agent) && !sk.stashedAgents.includes(state.agent)) {
+    if (effectiveAgent !== "all") {
+      if (!sk.activeAgents.includes(effectiveAgent) && !sk.stashedAgents.includes(effectiveAgent)) {
         return false;
       }
     }
     const isActiveInScope =
-      state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent);
+      effectiveAgent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(effectiveAgent);
     const isStashedInScope =
-      state.agent === "all" ? sk.stashedAgents.length > 0 : sk.stashedAgents.includes(state.agent);
+      effectiveAgent === "all" ? sk.stashedAgents.length > 0 : sk.stashedAgents.includes(effectiveAgent);
 
-    if (state.filter === "active" && !isActiveInScope) return false;
-    if (state.filter === "stashed" && !isStashedInScope) return false;
-    if (state.filter === "auto" && (sk.visibility !== "auto" || !isActiveInScope)) return false;
-    if (state.filter === "slash-only" && sk.visibility !== "slash-only") return false;
-    if (state.filter === "cold" && (!isActiveInScope || (sk.hits30d ?? 0) > 0)) return false;
-    if (state.filter === "untracked" && !needsBinding(sk)) return false;
+    if (effectiveFilter === "active" && !isActiveInScope) return false;
+    if (effectiveFilter === "stashed" && !isStashedInScope) return false;
+    if (effectiveFilter === "auto" && (sk.visibility !== "auto" || !isActiveInScope)) return false;
+    if (effectiveFilter === "slash-only" && (sk.visibility !== "slash-only" || !isActiveInScope)) return false;
+    if (
+      effectiveFilter === "cold" &&
+      (!isActiveInScope ||
+        !isColdSkillInScope(sk, effectiveAgent !== "all", effectiveAgent))
+    ) {
+      return false;
+    }
+    if (effectiveFilter === "untracked" && !needsBinding(sk)) return false;
 
     if (q) {
       const hay = `${sk.name} ${sk.description} ${OWNER_LABELS[sk.owner] ?? ""} ${sk.source.repo ?? ""}`.toLowerCase();
@@ -740,18 +1103,53 @@ function getFilteredSkills() {
     return true;
   });
 
-  if (state.sort === "active-first") {
-    list.sort((a, b) => (b.activeAgents.length > 0 ? 1 : 0) - (a.activeAgents.length > 0 ? 1 : 0) || a.name.localeCompare(b.name));
+  if (isStashedView) {
+    list.sort((a, b) => (a.activeAgents.length === 0 ? 0 : 1) - (b.activeAgents.length === 0 ? 0 : 1) || a.name.localeCompare(b.name));
+  } else if (state.sort === "active-first") {
+    list.sort((a, b) => {
+      const aOn = effectiveAgent === "all" ? a.activeAgents.length > 0 : a.activeAgents.includes(effectiveAgent);
+      const bOn = effectiveAgent === "all" ? b.activeAgents.length > 0 : b.activeAgents.includes(effectiveAgent);
+      return (bOn ? 1 : 0) - (aOn ? 1 : 0) || a.name.localeCompare(b.name);
+    });
   } else if (state.sort === "stashed-first") {
-    list.sort((a, b) => (b.stashedAgents.length > 0 ? 1 : 0) - (a.stashedAgents.length > 0 ? 1 : 0) || a.name.localeCompare(b.name));
+    list.sort((a, b) => {
+      const aSt = effectiveAgent === "all" ? a.stashedAgents.length > 0 : a.stashedAgents.includes(effectiveAgent);
+      const bSt = effectiveAgent === "all" ? b.stashedAgents.length > 0 : b.stashedAgents.includes(effectiveAgent);
+      return (bSt ? 1 : 0) - (aSt ? 1 : 0) || a.name.localeCompare(b.name);
+    });
   } else if (state.sort === "hits-desc") {
-    list.sort((a, b) => (b.hits30d ?? -1) - (a.hits30d ?? -1) || a.name.localeCompare(b.name));
+    list.sort((a, b) => {
+      const ah = getScopedHits(a, effectiveAgent);
+      const bh = getScopedHits(b, effectiveAgent);
+      return (bh ?? -1) - (ah ?? -1) || a.name.localeCompare(b.name);
+    });
   } else if (state.sort === "hits-asc") {
-    list.sort((a, b) => (a.hits30d ?? 999999) - (b.hits30d ?? 999999) || a.name.localeCompare(b.name));
+    list.sort((a, b) => {
+      const ah = getScopedHits(a, effectiveAgent);
+      const bh = getScopedHits(b, effectiveAgent);
+      return (ah ?? 999999) - (bh ?? 999999) || a.name.localeCompare(b.name);
+    });
   } else {
     list.sort((a, b) => a.name.localeCompare(b.name));
   }
   return list;
+}
+
+function isBackgroundInertRequired() {
+  const peekOpen = Boolean($("#peek-modal")?.classList.contains("open"));
+  const cmdOpen = Boolean($("#cmd-modal")?.classList.contains("open"));
+  return cmdOpen || (peekOpen && !isWideInspectorLayout());
+}
+
+function syncModalBackgroundInert() {
+  const inert = isBackgroundInertRequired();
+  const shell = $("#arc-shell");
+  if (shell) shell.inert = inert;
+  const dock = $("#batch-dock");
+  if (dock) {
+    if (inert) dock.inert = true;
+    else updateBatchDock();
+  }
 }
 
 function updateBatchDock() {
@@ -761,7 +1159,7 @@ function updateBatchDock() {
   if (!visible && dock.contains(document.activeElement)) {
     document.activeElement.blur();
   }
-  dock.inert = !visible;
+  dock.inert = !visible || isBackgroundInertRequired();
   dock.classList.toggle("is-visible", visible);
   dock.setAttribute("aria-hidden", String(!visible));
   if (visible) {
@@ -774,8 +1172,13 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
   const selected = state.selected.has(sk.name);
   const inspecting = state.drawerSkill === sk.name;
   const isChecked = selected ? "checked" : "";
-  const isOn =
-    state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent);
+  const isStashedView = state.view === "stashed";
+  const isOn = isStashedView
+    ? false
+    : state.agent === "all"
+      ? sk.activeAgents.length > 0
+      : sk.activeAgents.includes(state.agent);
+  const isPartiallyStashed = isStashedView && sk.activeAgents.length > 0 && sk.stashedAgents.length > 0;
 
   const triggerBadge =
     sk.visibility === "slash-only"
@@ -786,11 +1189,16 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
     ? `<span class="pill warn" title="包含 ${sk.scriptFiles.length} 个可执行脚本，运行时会使用当前工具的终端权限">含脚本·${sk.scriptFiles.length}</span>`
     : "";
 
+  const scopedAgent = isStashedView ? "all" : state.agent;
+  const scopedHits = getScopedHits(sk, scopedAgent);
+  const scopedAgentLabel = scopedAgent !== "all" ? getAgentMeta(scopedAgent).label : "";
   const usageStat =
-    typeof sk.hits30d === "number"
-      ? sk.hits30d > 0
-        ? `<span class="row-stat" title="近 30 天实际触发 ${sk.hits30d} 次（${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）">30天 ${sk.hits30d}次</span>`
-        : `<span class="row-stat is-cold" title="近 30 天未使用">30天 未用</span>`
+    typeof scopedHits === "number"
+      ? scopedHits > 0
+        ? scopedAgent === "all"
+          ? `<span class="row-stat" title="近 30 天实际触发 ${scopedHits} 次（${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）">30天 ${scopedHits}次</span>`
+          : `<span class="row-stat" title="近 30 天在 ${esc(scopedAgentLabel)} 中触发 ${scopedHits} 次（全空间共 ${sk.hits30d ?? scopedHits} 次）">30天 ${scopedHits}次</span>`
+        : `<span class="row-stat is-cold" title="${scopedAgent === "all" ? "近 30 天未使用" : `近 30 天在 ${esc(scopedAgentLabel)} 中未使用`}">30天 未用</span>`
       : "";
 
   const upd = getUpdateFor(sk.name);
@@ -799,9 +1207,13 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
       ? `<span class="pill update-ready">${esc(upd.remoteVersion || "有新版")}</span>`
       : "";
 
+  const scopedDefects =
+    !isStashedView && state.agent !== "all"
+      ? sk.defects.filter((d) => d.agent === state.agent)
+      : sk.defects;
   const defectBadge =
-    sk.defects.length > 0
-      ? `<span class="pill ${sk.defects.some((d) => d.severity === "HIGH") ? "danger" : "warn"}">体检·${sk.defects.length}</span>`
+    scopedDefects.length > 0
+      ? `<span class="pill ${scopedDefects.some((d) => d.severity === "HIGH") ? "danger" : "warn"}">体检·${scopedDefects.length}</span>`
       : "";
 
   const repoText = hideRepo
@@ -814,21 +1226,31 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
 
   const agentDots = [
     ...sk.activeAgents.map((a) => {
-      const info = AGENT_INFO[a] ?? { label: a, color: "#64748b" };
-      return `<span class="mini-agent"><i style="background:${info.color}"></i>${esc(info.label)}</span>`;
+      const info = getAgentMeta(a);
+      return `<span class="mini-agent"><i style="background:${esc(info.color)}"></i>${esc(info.label)}</span>`;
     }),
     ...sk.stashedAgents.map((a) => {
-      const info = AGENT_INFO[a] ?? { label: a, color: "#94a3b8" };
-      return `<span class="mini-agent off" title="已暂存，不参与触发"><i style="background:${info.color}"></i>${esc(info.label)}</span>`;
+      const info = getAgentMeta(a);
+      return `<span class="mini-agent off" title="已暂存，不参与触发"><i style="background:${esc(info.color)}"></i>${esc(info.label)}</span>`;
     }),
   ].join("");
 
+  const actionControls = isStashedView
+    ? `
+      <span class="row-status-tag">${isPartiallyStashed ? "部分暂存" : "已暂存"}</span>
+      <button type="button" class="btn btn-ok btn-sm" data-restore-stashed="${esc(sk.name)}" title="恢复此技能所有已暂存的 AI 工具副本">恢复</button>
+    `
+    : `
+      ${!isOn ? `<span class="row-status-tag">已暂存</span>` : ""}
+      <button type="button" class="arc-switch" role="switch" aria-checked="${isOn}" aria-label="启用 ${esc(sk.name)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}" title="${isOn ? "点击暂存（不删文件，随时恢复）" : "点击恢复启用"}"></button>
+    `;
+
   return `
-    <div class="arc-row ${isOn ? "" : "is-paused"} ${selected ? "is-selected" : ""} ${inspecting ? "is-inspecting" : ""}" data-open-drawer="${esc(sk.name)}">
+    <div class="arc-row ${isOn || isPartiallyStashed ? "" : "is-paused"} ${selected ? "is-selected" : ""} ${inspecting ? "is-inspecting" : ""}" data-open-drawer="${esc(sk.name)}">
       <input type="checkbox" class="row-check" data-name="${esc(sk.name)}" ${isChecked} aria-label="选择技能 ${esc(sk.name)}" />
       <div class="row-main">
         <div class="row-top">
-          <span class="row-name">${esc(sk.name)}</span>
+          <button type="button" class="row-name" data-open-drawer="${esc(sk.name)}" aria-haspopup="dialog" aria-label="查看技能 ${esc(sk.name)} 详情">${esc(sk.name)}</button>
           ${repoText}
           ${triggerBadge}
           ${usageStat}
@@ -840,29 +1262,54 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
       </div>
       <div class="agent-dots-row">${agentDots}</div>
       <div class="skill-actions">
-        ${!isOn ? `<span class="row-status-tag">已暂存</span>` : ""}
-        <button type="button" class="arc-switch" role="switch" aria-checked="${isOn}" aria-label="${isOn ? "暂存" : "恢复"} ${esc(sk.name)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}" title="${isOn ? "点击暂存（不删文件，随时恢复）" : "点击恢复启用"}"></button>
+        ${actionControls}
       </div>
     </div>
   `;
 }
 
+function syncCheckAllState(rows = getFilteredSkills()) {
+  const chkAll = $("#check-all");
+  if (!chkAll) return;
+  const selectedVisible = rows.reduce((n, r) => n + (state.selected.has(r.name) ? 1 : 0), 0);
+  chkAll.checked = rows.length > 0 && selectedVisible === rows.length;
+  chkAll.indeterminate = selectedVisible > 0 && selectedVisible < rows.length;
+}
+
+function syncSelectionToVisible(rows = getFilteredSkills()) {
+  const visible = new Set(rows.map((r) => r.name));
+  for (const name of Array.from(state.selected)) {
+    if (!visible.has(name)) state.selected.delete(name);
+  }
+  syncCheckAllState(rows);
+  updateBatchDock();
+}
+
 function renderSkillsList() {
+  if (!state.report) return;
+  const scope = getSpaceScope();
   const rows = getFilteredSkills();
+  syncSelectionToVisible(rows);
   const container = $("#skills-list");
   container.removeAttribute("aria-busy");
   const isStashedView = state.view === "stashed";
+  const isEmptyAgentSpace = !isStashedView && scope.isScoped && scope.totalCount === 0;
+
+  const isEmptyStashed = isStashedView && scope.stashedCount === 0;
+  $("#skills-subbar").hidden = isEmptyAgentSpace || isEmptyStashed;
+  const listHeaderEl = $("#view-skills .list-header");
+  if (listHeaderEl) listHeaderEl.hidden = isEmptyAgentSpace || isEmptyStashed;
   $("#status-filters").hidden = isStashedView;
   $("#sort-select-wrap").hidden = isStashedView;
   $("#stashed-intro").hidden = !isStashedView;
   $("#list-meta").textContent = `共 ${rows.length} 个技能 · 点击行查看详情`;
 
-  const allStashedNames = state.report.skills.filter((s) => s.stashedAgents.length > 0).map((s) => s.name);
-  $("#btn-restore-all-stashed").hidden = !((state.filter === "stashed" || isStashedView) && allStashedNames.length > 0);
-
-  const coldActiveNames = state.report.skills
-    .filter((s) => s.activeAgents.length > 0 && (s.hits30d ?? 0) === 0)
+  const scopedStashedNames = scope.skills
+    .filter((s) => (scope.isScoped ? s.stashedAgents.includes(scope.agentId) : s.stashedAgents.length > 0))
     .map((s) => s.name);
+  $("#btn-restore-all-stashed").hidden = !((state.filter === "stashed" || isStashedView) && scopedStashedNames.length > 0);
+
+  const coldActiveNames = scope.coldActive.map((s) => s.name);
   const stashColdBtn = $("#btn-stash-all-cold");
   stashColdBtn.hidden = !(
     state.report.telemetryUpdatedAt &&
@@ -872,7 +1319,35 @@ function renderSkillsList() {
   stashColdBtn.textContent = `一键暂存全部未用 (${coldActiveNames.length})`;
 
   if (rows.length === 0) {
-    if (isStashedView && !state.search.trim()) {
+    if (!isStashedView && state.report.summary.totalUnique === 0 && !state.search.trim()) {
+      container.innerHTML = `
+        <div class="empty-state empty-state-install">
+          <p class="empty-state-title">还没发现任何技能 — 从安装第一个开始</p>
+          <p class="empty-state-sub">Skill Master 会自动扫描本机各 AI 工具的技能目录（见左侧空间列表），并把停用的技能收进暂存柜统一管理。当前所有目录都是空的，可以先搜索安装一个，或点「重新扫描」刷新。</p>
+          <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+            <button type="button" class="btn btn-primary btn-sm" data-install-for-agent="agents">安装技能</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-retry-scan="1">重新扫描</button>
+          </div>
+        </div>
+      `;
+    } else if (isEmptyAgentSpace) {
+      const meta = getAgentMeta(scope.agentId);
+      const rec = scope.agentRecord;
+      const sigs = (rec?.signals || [])
+        .map((s) => (s === "cli-bin" && rec?.cliFound ? `CLI: ${rec.cliFound}` : SIGNAL_LABELS[s] || s))
+        .join(" · ");
+      const dirNote = rec?.skillsDir ? `，技能目录：<code>${esc(rec.skillsDir)}</code>` : "";
+      container.innerHTML = `
+        <div class="empty-state empty-state-install">
+          <p class="empty-state-title">${esc(meta.label)} 空间目前还没有技能</p>
+          <p class="empty-state-sub">已自动发现本机安装${sigs ? `（${esc(sigs)}）` : ""}${dirNote}</p>
+          <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+            <button type="button" class="btn btn-primary btn-sm" data-install-for-agent="${esc(scope.agentId)}">安装技能到 ${esc(meta.label)}</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-goto-all-spaces="1">查看全部空间</button>
+          </div>
+        </div>
+      `;
+    } else if (isStashedView && !state.search.trim()) {
       container.innerHTML = `<div class="empty-state">暂存柜是空的。需要暂时停用某个技能时，在技能库关闭它的开关即可安全收进这里。</div>`;
     } else {
       container.innerHTML = `
@@ -914,16 +1389,19 @@ function renderSkillsList() {
   suites.sort((a, b) => b.items.length - a.items.length);
 
   const suiteHtml = suites
-    .map(({ key, items }) => {
+    .map(({ key, items }, suiteIdx) => {
       const expanded = state.expandedSuites.has(key);
-      const onCount = items.filter((sk) =>
-        state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent)
-      ).length;
-      const offCount = items.length - onCount;
+      const onCount = isStashedView
+        ? 0
+        : items.filter((sk) =>
+            state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent)
+          ).length;
+      const offCount = isStashedView ? items.length : items.length - onCount;
       const updCount = items.filter((sk) => getUpdateFor(sk.name)?.status === "update-available").length;
-      const namesJson = esc(JSON.stringify(items.map((x) => x.name)));
-
-      const panelId = `suite-panel-${key.replace(/[^a-zA-Z0-9_-]+/g, "-")}`;
+      const panelId = `suite-panel-skills-${suiteIdx}`;
+      const suiteSummaryText = isStashedView
+        ? `${items.length} 个已暂存`
+        : `${onCount}/${items.length} 已启用`;
       return `
         <div class="suite-group ${expanded ? "expanded" : ""}">
           <div class="suite-header" data-toggle-suite="${esc(key)}">
@@ -932,14 +1410,14 @@ function renderSkillsList() {
               <div>
                 <div class="suite-title">
                   <span>${esc(getSuiteDisplayName(key))}</span>
-                  <span class="suite-meta-text">${onCount}/${items.length} 已启用</span>
+                  <span class="suite-meta-text">${suiteSummaryText}</span>
                   ${updCount > 0 ? `<span class="pill update-ready">${updCount} 可升级</span>` : ""}
                 </div>
               </div>
             </button>
             <div class="suite-head-right">
-              ${onCount > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-suite-stash='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">暂存整套</button>` : ""}
-              ${offCount > 0 ? `<button type="button" class="btn btn-ok btn-sm" data-suite-unstash='${namesJson}' data-suite-label="${esc(getSuiteDisplayName(key))}">恢复整套</button>` : ""}
+              ${!isStashedView && onCount > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-suite-stash="1" data-suite-key="${esc(key)}" data-suite-label="${esc(getSuiteDisplayName(key))}">暂存整套</button>` : ""}
+              ${offCount > 0 ? `<button type="button" class="btn btn-ok btn-sm" data-suite-unstash="1" data-suite-key="${esc(key)}" data-suite-label="${esc(getSuiteDisplayName(key))}">恢复整套</button>` : ""}
             </div>
           </div>
           <div class="suite-collapse" id="${esc(panelId)}" aria-hidden="${!expanded}" ${expanded ? "" : "inert"}>
@@ -1023,6 +1501,8 @@ function renderHeatmapDayDetail(daily) {
    30-DAY LOCAL USAGE HEATMAP DASHBOARD (#view-heatmap)
    ============================================================ */
 function renderHeatmapView() {
+  if (!state.report) return;
+  if ($("#view-heatmap")?.hidden) return;
   const emptyEl = $("#heatmap-empty");
   const dashEl = $("#heatmap-dashboard");
   const loadEl = $("#heatmap-loading");
@@ -1059,18 +1539,18 @@ function renderHeatmapView() {
   setCounterText($("#hm-cold-count"), coldActive.length);
 
   // Agent share stacked bar
-  const agentOrder = [
-    { id: "claude", label: "Claude", color: "#d97757" },
-    { id: "codex", label: "Codex", color: "#10a37f" },
-    { id: "agents", label: "Antigravity", color: "#5b6ef5" },
-  ];
+  const agentOrder = ["claude", "codex", "agents"].map((id) => ({
+    id,
+    label: getAgentMeta(id).label,
+    color: getAgentMeta(id).color,
+  }));
   const byAgent = tel.byAgentTotal || {};
   const grandTotal = Math.max(1, tel.totalHits || 0);
   $("#hm-agent-bar").innerHTML = agentOrder
     .map((a) => {
       const n = byAgent[a.id] ?? 0;
       const pct = (n / grandTotal) * 100;
-      return pct > 0 ? `<div class="agent-share-seg" style="width:${pct.toFixed(1)}%;background:${a.color}" title="${a.label}: ${n} 次"></div>` : "";
+      return pct > 0 ? `<div class="agent-share-seg" style="width:${pct.toFixed(1)}%;background:${esc(a.color)}" title="${esc(a.label)}: ${n} 次"></div>` : "";
     })
     .join("");
   $("#hm-agent-legend").textContent = agentOrder
@@ -1123,11 +1603,11 @@ function renderHeatmapView() {
         const wA = (a / maxHits) * 100;
         return `
           <div class="hm-bar-row" data-open-drawer="${esc(sk.name)}" title="点击查看 ${esc(sk.name)} 详情（Claude ${c} / Codex ${x} / Antigravity ${a}）">
-            <span class="hm-bar-name">${esc(sk.name)}</span>
+            <button type="button" class="hm-bar-name" data-open-drawer="${esc(sk.name)}" aria-haspopup="dialog" aria-label="查看技能 ${esc(sk.name)} 详情">${esc(sk.name)}</button>
             <div class="hm-bar-track">
-              ${wC > 0 ? `<div class="hm-bar-seg" style="width:${wC.toFixed(1)}%;background:#d97757"></div>` : ""}
-              ${wX > 0 ? `<div class="hm-bar-seg" style="width:${wX.toFixed(1)}%;background:#10a37f"></div>` : ""}
-              ${wA > 0 ? `<div class="hm-bar-seg" style="width:${wA.toFixed(1)}%;background:#5b6ef5"></div>` : ""}
+              ${wC > 0 ? `<div class="hm-bar-seg" style="width:${wC.toFixed(1)}%;background:${esc(getAgentMeta("claude").color)}"></div>` : ""}
+              ${wX > 0 ? `<div class="hm-bar-seg" style="width:${wX.toFixed(1)}%;background:${esc(getAgentMeta("codex").color)}"></div>` : ""}
+              ${wA > 0 ? `<div class="hm-bar-seg" style="width:${wA.toFixed(1)}%;background:${esc(getAgentMeta("agents").color)}"></div>` : ""}
             </div>
             <span class="hm-bar-meta">${total}次 · ${sk.sessions30d ?? 0}会话</span>
           </div>
@@ -1149,7 +1629,7 @@ function renderHeatmapView() {
       .map(
         (sk) => `
           <div class="hm-cold-chip">
-            <span class="cold-name" data-open-drawer="${esc(sk.name)}">${esc(sk.name)}</span>
+            <button type="button" class="cold-name" data-open-drawer="${esc(sk.name)}" aria-haspopup="dialog" aria-label="查看技能 ${esc(sk.name)} 详情">${esc(sk.name)}</button>
             ${sk.visibility === "slash-only" ? `<span class="pill trigger-manual">仅 /命令</span>` : ""}
             <button type="button" class="btn-link" style="color:var(--warn)" data-toggle-skill="${esc(sk.name)}" data-currently-on="true">暂存</button>
           </div>
@@ -1199,7 +1679,7 @@ function renderSingleUpdateCard(u) {
   let sub = "";
   if (u.status === "update-available") {
     const relLink = u.releaseUrl
-      ? ` · <a href="${esc(u.releaseUrl)}" target="_blank" rel="noreferrer" class="btn-link">Release 详情 ↗</a>`
+      ? ` · <a href="${esc(safeUrl(u.releaseUrl))}" target="_blank" rel="noreferrer" class="btn-link">Release 详情 ↗</a>`
       : "";
     const dateStr = u.remoteCommitDate ? ` · ${u.remoteCommitDate.slice(0, 10)}` : "";
     sub = `来源：${esc(srcText)}${dateStr}${relLink}`;
@@ -1270,9 +1750,11 @@ function renderSingleUpdateCard(u) {
 }
 
 function renderUpdatesView() {
+  if (!state.report) return;
   const listEl = $("#updates-list");
   const loadEl = $("#updates-loading");
   updateCanvasActions();
+  if ($("#view-updates")?.hidden) return;
 
   if (state.checkingUpdates && state.updates.length === 0) {
     loadEl.hidden = false;
@@ -1321,7 +1803,7 @@ function renderUpdatesView() {
   entries.sort((a, b) => a.rank - b.rank);
 
   listEl.innerHTML = entries
-    .map((entry) => {
+    .map((entry, entryIdx) => {
       if (entry.kind === "single") return renderSingleUpdateCard(entry.u);
       const { repo, items, availItems } = entry;
       const expanded = state.expandedUpdateSuites.has(repo);
@@ -1334,17 +1816,24 @@ function renderUpdatesView() {
             ? `<span class="pill">main 分支</span>`
             : "";
       const verBadge = rep.remoteVersion ? `<span class="pill" style="font-family:var(--font-mono)">${esc(rep.remoteVersion)}</span>` : "";
+      const hasLocalModified = items.some((x) => x.status === "local-modified");
+      const hasError = items.some((x) => x.status === "error");
+      const hasUntracked = items.some((x) => x.status === "untracked");
       const statusPill =
         availItems.length > 0
           ? `<span class="pill update-ready">${availItems.length}/${items.length} 待升级</span>`
-          : `<span class="pill tool-on">整套 ${items.length} 个均最新</span>`;
+          : hasLocalModified
+            ? `<span class="pill warn">含本地修改</span>`
+            : hasError
+              ? `<span class="pill danger">部分检查失败</span>`
+              : hasUntracked
+                ? `<span class="pill">待关联</span>`
+                : `<span class="pill tool-on">整套 ${items.length} 个均最新</span>`;
 
       const relLink = rep.releaseUrl
-        ? ` · <a href="${esc(rep.releaseUrl)}" target="_blank" rel="noreferrer" class="btn-link">Release ↗</a>`
+        ? ` · <a href="${esc(safeUrl(rep.releaseUrl))}" target="_blank" rel="noreferrer" class="btn-link">Release ↗</a>`
         : "";
       const dateStr = rep.remoteCommitDate ? ` · ${rep.remoteCommitDate.slice(0, 10)}` : "";
-      const availNamesJson = esc(JSON.stringify(availItems.map((x) => x.name)));
-      const allNamesJson = esc(JSON.stringify(items.map((x) => x.name)));
       const notes = availItems.length > 0 ? (rep.releaseNotes || rep.remoteCommitMessage || "") : "";
 
       const membersHtml = items
@@ -1374,7 +1863,7 @@ function renderUpdatesView() {
         })
         .join("");
 
-      const panelId = `upd-suite-panel-${repo.replace(/[^a-zA-Z0-9_-]+/g, "-")}`;
+      const panelId = `upd-suite-panel-${entryIdx}`;
       return `
         <div class="suite-group ${expanded ? "expanded" : ""}">
           <div class="suite-header" data-toggle-update-suite="${esc(repo)}">
@@ -1392,8 +1881,8 @@ function renderUpdatesView() {
               </div>
             </button>
             <div class="suite-head-right">
-              <button type="button" class="btn-link" data-switch-suite-channel='${allNamesJson}' data-suite-repo="${esc(repo)}" data-next-channel="${allMain ? "stable" : "main"}">${allMain ? "整套切回正式版" : "整套追踪 main"}</button>
-              ${availItems.length > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-update-suite='${availNamesJson}' data-suite-repo="${esc(repo)}" data-suite-ver="${esc(rep.remoteVersion ?? "最新版")}" data-suite-notes="${esc(notes)}">升级整套 (${availItems.length})</button>` : ""}
+              <button type="button" class="btn-link" data-switch-suite-channel="1" data-suite-repo="${esc(repo)}" data-next-channel="${allMain ? "stable" : "main"}">${allMain ? "整套切回正式版" : "整套追踪 main"}</button>
+              ${availItems.length > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-update-suite="1" data-suite-repo="${esc(repo)}" data-suite-ver="${esc(rep.remoteVersion ?? "最新版")}">升级整套 (${availItems.length})</button>` : ""}
             </div>
           </div>
           ${notes ? `<div class="suite-notes-wrap"><div class="release-excerpt">${esc(notes)}</div></div>` : ""}
@@ -1430,6 +1919,7 @@ function renderSnapshotsSection() {
       const verBadge = s.fromVersion
         ? `<span class="pill" style="font-family:var(--font-mono)">${esc(s.fromVersion)}${s.toVersion ? " → " + esc(s.toVersion) : ""}</span>`
         : "";
+      const copyBadge = s.copyLabel ? `<span class="pill">${esc(s.copyLabel)}</span>` : "";
       return `
         <div class="item-card">
           <div class="item-card-body">
@@ -1437,6 +1927,7 @@ function renderSnapshotsSection() {
               <span style="font-family:var(--font-mono)">${esc(s.skill)}</span>
               ${reasonBadge}
               ${verBadge}
+              ${copyBadge}
               <span class="pill">${s.fileCount} 文件</span>
             </div>
             <p class="item-card-sub">时间：${esc(formatSnapTime(s.createdAt))} · ID：<code>${esc(s.id)}</code></p>
@@ -1446,12 +1937,17 @@ function renderSnapshotsSection() {
       `;
     })
     .join("");
+  if (snaps.length > 30) {
+    listEl.innerHTML += `<div class="list-meta" style="text-align:center;padding:8px">仅显示最近 30 条，共 ${snaps.length} 条。用 CLI \`sm snapshots\` 查看全部。</div>`;
+  }
 }
 
 /* ============================================================
    HEALTH DOCTOR v2 VIEW
    ============================================================ */
 function renderDoctorView() {
+  if (!state.report) return;
+  if ($("#view-doctor")?.hidden) return;
   const allDefs = state.report.defects;
   const sevRank = { HIGH: 0, MEDIUM: 1, LOW: 2 };
   const sortedAll = [...allDefs].sort(
@@ -1497,7 +1993,7 @@ function renderDoctorView() {
                 <span class="${sevCls}">${sevLabel}</span>
                 <span class="pill">${esc(catLabel)}</span>
                 <span style="font-family:var(--font-mono)">${esc(d.skill)}</span>
-                <span class="pill">${esc(AGENT_INFO[d.agent]?.label ?? d.agent)}</span>
+                <span class="pill">${esc(getAgentMeta(d.agent).label)}</span>
               </div>
               <p class="item-card-sub">${esc(d.detail)}</p>
               <p class="item-card-tip">建议处理：${esc(d.suggestion)}</p>
@@ -1523,8 +2019,8 @@ function renderDoctorView() {
     diffsEl.innerHTML = diffs
       .map((df) => {
         const info = DIFF_LABELS[df.category] ?? { tag: df.category, cls: "pill", tip: df.summary };
-        const sideA = df.agentsA.map((a) => AGENT_INFO[a]?.label ?? a).join("、");
-        const sideB = df.agentsB.map((a) => AGENT_INFO[a]?.label ?? a).join("、");
+        const sideA = df.agentsA.map((a) => getAgentMeta(a).label).join("、");
+        const sideB = df.agentsB.map((a) => getAgentMeta(a).label).join("、");
         return `
           <div class="item-card">
             <div class="item-card-body">
@@ -1554,14 +2050,32 @@ function syncInspectingRowHighlight() {
   });
 }
 
+let peekTriggerEl = null;
+let cmdTriggerEl = null;
+
+let peekTriggerKey = null;
+let cmdTriggerKey = null;
+
 async function openDrawer(skillName) {
   state.drawerSkill = skillName;
   const modal = $("#peek-modal");
   const card = $("#peek-modal .peek-card");
+  const wasOpen = modal.classList.contains("open");
+  if (!wasOpen) {
+    peekTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    peekTriggerKey = focusKeyForElement(peekTriggerEl);
+  }
   if (card) card.setAttribute("aria-modal", String(!isWideInspectorLayout()));
   modal.inert = false;
   modal.setAttribute("aria-hidden", "false");
   modal.classList.add("open");
+  syncModalBackgroundInert();
+  if (!wasOpen) {
+    requestAnimationFrame(() => {
+      const closeBtn = $("#drawer-close");
+      if (closeBtn && modal.classList.contains("open")) closeBtn.focus();
+    });
+  }
   $("#arc-canvas")?.classList.add("has-inspector");
   syncInspectingRowHighlight();
   syncAllSlidingPills(true);
@@ -1606,18 +2120,31 @@ async function openDrawer(skillName) {
     $("#drawer-desc").textContent = sk.description || "该技能未填写简介，可阅读下方原文了解用途。";
 
     const telBlock = $("#drawer-telemetry-block");
-    if (typeof sk.hits30d === "number") {
+    const drawerScopeAgent = state.view === "skills" ? state.agent : "all";
+    const drawerScopedHits = getScopedHits(sk, drawerScopeAgent);
+    if (typeof drawerScopedHits === "number") {
       telBlock.hidden = false;
       const byAgentStr = Object.entries(sk.hitsByAgent ?? {})
-        .map(([a, n]) => `${AGENT_INFO[a]?.label ?? a}: ${n} 次`)
+        .map(([a, n]) => `${getAgentMeta(a).label}: ${n} 次`)
         .join(" · ");
       const lastStr = sk.lastSeen ? sk.lastSeen.slice(0, 10) : "近 30 天未使用";
+      const headline =
+        drawerScopeAgent === "all"
+          ? `${drawerScopedHits} 次调用（${sk.sessions30d ?? 0} 个会话）`
+          : `${getAgentMeta(drawerScopeAgent).label}：${drawerScopedHits} 次调用 · 全空间 ${sk.hits30d ?? 0} 次（${sk.sessions30d ?? 0} 个会话）`;
+      const canQuickStash =
+        drawerScopedHits === 0 &&
+        (drawerScopeAgent === "all"
+          ? sk.activeAgents.length > 0
+          : sk.activeAgents.includes(drawerScopeAgent));
+      const stashAgentAttr =
+        drawerScopeAgent !== "all" ? ` data-toggle-agent="${esc(drawerScopeAgent)}"` : "";
       $("#drawer-telemetry").innerHTML = `
         <div>
-          <strong>${sk.hits30d} 次调用（${sk.sessions30d ?? 0} 个会话）</strong><br/>
+          <strong>${esc(headline)}</strong><br/>
           <span style="color:var(--muted)">最近使用：${esc(lastStr)}${byAgentStr ? " · " + esc(byAgentStr) : ""}</span>
         </div>
-        ${sk.hits30d === 0 && sk.activeAgents.length > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-toggle-skill="${esc(sk.name)}" data-currently-on="true">暂存</button>` : ""}
+        ${canQuickStash ? `<button type="button" class="btn btn-warn btn-sm" data-toggle-skill="${esc(sk.name)}"${stashAgentAttr} data-currently-on="true">暂存</button>` : ""}
       `;
     } else {
       telBlock.hidden = true;
@@ -1631,12 +2158,12 @@ async function openDrawer(skillName) {
         return `
           <div class="agent-switch-row">
             <div>
-              <div class="agent-switch-name">${esc(AGENT_INFO[agent]?.label ?? agent)}</div>
+              <div class="agent-switch-name">${esc(getAgentMeta(agent).label)}</div>
               <div class="agent-switch-path">${esc(inst.isLink ? "Junction → " + (inst.linkTarget ?? "") : inst.path)}</div>
             </div>
             <label class="switch-wrap">
               <span class="switch-state ${isOn ? "on" : ""}">${isOn ? "已启用" : "已暂存"}</span>
-              <button type="button" class="switch" role="switch" aria-checked="${isOn}" data-toggle-agent="${esc(agent)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}"></button>
+              <button type="button" class="switch" role="switch" aria-checked="${isOn}" aria-label="在 ${esc(getAgentMeta(agent).label)} 中启用 ${esc(sk.name)}" data-toggle-agent="${esc(agent)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}"></button>
             </label>
           </div>
         `;
@@ -1647,7 +2174,7 @@ async function openDrawer(skillName) {
       $("#drawer-source").innerHTML = `
         <div>
           <strong>${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</strong><br/>
-          <a href="https://github.com/${esc(sk.source.repo)}" target="_blank" rel="noreferrer" class="btn-link">github.com/${esc(sk.source.repo)}${sk.source.subpath ? "/" + esc(sk.source.subpath) : ""} ↗</a>
+          <a href="${esc(safeUrl(`https://github.com/${sk.source.repo}`))}" target="_blank" rel="noreferrer" class="btn-link">github.com/${esc(sk.source.repo)}${sk.source.subpath ? "/" + esc(sk.source.subpath) : ""} ↗</a>
         </div>
         <button type="button" class="btn btn-secondary btn-sm" data-bind="${esc(sk.name)}" data-repo="${esc(sk.source.repo)}" data-subpath="${esc(sk.source.subpath ?? "")}">修改仓库</button>
       `;
@@ -1701,7 +2228,10 @@ async function openDrawer(skillName) {
             </div>
           `;
         })
-        .join("");
+        .join("") +
+        (skillSnaps.length > 6
+          ? `<div class="list-meta" style="padding:4px 0">仅显示最近 6 条，共 ${skillSnaps.length} 条，在「升级与回滚」页查看全部。</div>`
+          : "");
     } else {
       snapBlock.hidden = true;
     }
@@ -1731,6 +2261,17 @@ function closeDrawer() {
   modal.classList.remove("open");
   modal.setAttribute("aria-hidden", "true");
   modal.inert = true;
+  syncModalBackgroundInert();
+  const trigger = peekTriggerEl;
+  const triggerKey = peekTriggerKey;
+  peekTriggerEl = null;
+  peekTriggerKey = null;
+  requestAnimationFrame(() => {
+    if (trigger && trigger.isConnected && typeof trigger.focus === "function") {
+      try { trigger.focus(); return; } catch { /* fall through to key lookup */ }
+    }
+    restoreFocusByKey(triggerKey);
+  });
   $("#arc-canvas")?.classList.remove("has-inspector");
   syncInspectingRowHighlight();
   syncAllSlidingPills(true);
@@ -1743,9 +2284,14 @@ let cmdFocusTimer = 0;
 
 function openCmdPalette() {
   const modal = $("#cmd-modal");
+  if (!modal.classList.contains("open")) {
+    cmdTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    cmdTriggerKey = focusKeyForElement(cmdTriggerEl);
+  }
   modal.inert = false;
   modal.setAttribute("aria-hidden", "false");
   modal.classList.add("open");
+  syncModalBackgroundInert();
   const inp = $("#cmd-input");
   inp.value = "";
   state.cmdActiveIndex = 0;
@@ -1765,6 +2311,17 @@ function closeCmdPalette() {
   modal.classList.remove("open");
   modal.setAttribute("aria-hidden", "true");
   modal.inert = true;
+  syncModalBackgroundInert();
+  const trigger = cmdTriggerEl;
+  const triggerKey = cmdTriggerKey;
+  cmdTriggerEl = null;
+  cmdTriggerKey = null;
+  requestAnimationFrame(() => {
+    if (trigger && trigger.isConnected && typeof trigger.focus === "function") {
+      try { trigger.focus(); return; } catch { /* fall through to key lookup */ }
+    }
+    restoreFocusByKey(triggerKey);
+  });
 }
 
 function renderCmdList(query) {
@@ -1811,9 +2368,15 @@ function renderCmdList(query) {
     state.cmdItems
       .map(
         (it, idx) =>
-          `<div class="cmd-item ${idx === state.cmdActiveIndex ? "active" : ""}" data-cmd-exec="${esc(it.id)}" data-cmd-idx="${idx}"><span>${esc(it.label)}</span><span class="pill">${esc(it.tag)}</span></div>`
+          `<div class="cmd-item ${idx === state.cmdActiveIndex ? "active" : ""}" id="cmd-opt-${idx}" role="option" aria-selected="${idx === state.cmdActiveIndex}" data-cmd-exec="${esc(it.id)}" data-cmd-idx="${idx}"><span>${esc(it.label)}</span><span class="pill">${esc(it.tag)}</span></div>`
       )
       .join("") || `<div style="padding:18px;text-align:center;color:var(--muted)">无匹配命令或技能</div>`;
+  const cmdInput = $("#cmd-input");
+  if (cmdInput && state.cmdItems.length > 0) {
+    cmdInput.setAttribute("aria-activedescendant", `cmd-opt-${state.cmdActiveIndex}`);
+  } else if (cmdInput) {
+    cmdInput.removeAttribute("aria-activedescendant");
+  }
 }
 
 function moveCmdSelection(delta) {
@@ -1823,8 +2386,10 @@ function moveCmdSelection(delta) {
   rows.forEach((el, idx) => {
     const active = idx === state.cmdActiveIndex;
     el.classList.toggle("active", active);
+    el.setAttribute("aria-selected", String(active));
     if (active) el.scrollIntoView({ block: "nearest" });
   });
+  $("#cmd-input")?.setAttribute("aria-activedescendant", `cmd-opt-${state.cmdActiveIndex}`);
 }
 
 function executeCmd(cmdId) {
@@ -1927,6 +2492,11 @@ async function revertExactStashOps(reverseAction, changedOps) {
 }
 
 async function toggleSkills(action, names, agents = undefined, triggerBtn = null) {
+  if (state.togglingSkills) {
+    showToast("正在处理暂存/恢复，请稍候再试");
+    return;
+  }
+  state.togglingSkills = true;
   const endpoint = action === "stash" ? "/api/stash" : "/api/unstash";
   const reverseAction = action === "stash" ? "unstash" : "stash";
   const prevChecked = triggerBtn?.getAttribute?.("aria-checked");
@@ -1950,7 +2520,7 @@ async function toggleSkills(action, names, agents = undefined, triggerBtn = null
     renderAll();
     if (state.drawerSkill) openDrawer(state.drawerSkill);
 
-    const expectedAction = action === "stash" ? "stashed" : "restored";
+    const expectedAction = action === "stash" ? "stashed" : "unstashed";
     const changedOps = (data.results || [])
       .filter((r) => r.action === expectedAction)
       .map((r) => ({ skill: r.skill, agent: r.agent }));
@@ -1973,6 +2543,8 @@ async function toggleSkills(action, names, agents = undefined, triggerBtn = null
       }
     }
     showToast(`操作失败：${err.message}`);
+  } finally {
+    state.togglingSkills = false;
   }
 }
 
@@ -2027,7 +2599,7 @@ async function runCheckUpdates(silent = false, targetNames = undefined) {
     }
     if (!silent) showToast(`检查失败：${err.message}`);
   } finally {
-    if (!targetNames) {
+    if (!targetNames && reqSeq === state.updateCheckSeq) {
       state.checkingUpdates = false;
       if (btn) btn.disabled = false;
       if (txt) txt.textContent = "检查更新";
@@ -2036,23 +2608,43 @@ async function runCheckUpdates(silent = false, targetNames = undefined) {
   }
 }
 
-async function runApplyUpdates(names, force = false) {
+async function runApplyUpdates(names, force = false, opts = {}) {
+  if (state.applyingUpdates) {
+    showToast("正在升级中，请等待完成后再操作");
+    return;
+  }
+  state.applyingUpdates = true;
   showToast(`正在为 ${names.length} 个技能自动备份并升级...`);
   try {
     const data = await api("/api/update", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ names, force }),
+      timeoutMs: 120000,
+      body: JSON.stringify({ names, force, riskAcknowledged: Boolean(opts.riskAcknowledged) }),
     });
     state.report = data.report;
     invalidateUpdatesFor(names);
+    renderAll();
     const snapData = await api("/api/snapshots").catch(() => ({ snapshots: state.snapshots }));
     state.snapshots = snapData.snapshots || [];
-    const okCount = data.results.filter((r) => r.updated).length;
-    showToast(`升级完成：成功 ${okCount} / ${names.length} 个（旧版已存入回滚快照）`);
+    const results = data.results || [];
+    const okCount = results.filter((r) => r.updated).length;
+    const failed = results.filter((r) => !r.updated);
+    const missing = data.missing || [];
+    if (failed.length === 0 && missing.length === 0) {
+      showToast(`升级完成：成功 ${okCount} / ${names.length} 个（旧版已存入回滚快照）`);
+    } else {
+      const detail = [
+        ...failed.map((r) => `${r.skill}：${r.message}`),
+        ...missing.map((n) => `${n}：找不到该技能`),
+      ].join("；");
+      showToast(`升级部分完成：成功 ${okCount} / ${names.length} 个。未成功：${detail}`, null);
+    }
     await runCheckUpdates(true);
   } catch (err) {
     showToast(`升级失败：${err.message}`);
+  } finally {
+    state.applyingUpdates = false;
   }
 }
 
@@ -2120,20 +2712,58 @@ function animateHeatmapBars() {
 }
 
 function switchView(viewName) {
-  closeMobileMenu();
+  closeMobileMenu(true);
   const prevView = state.view;
   state.view = viewName;
-  document.querySelectorAll("#nav-views .arc-nav-item").forEach((n) =>
-    n.classList.toggle("active", n.dataset.view === viewName)
-  );
+  if (prevView !== viewName) {
+    state.selected.clear();
+    const chkAll = $("#check-all");
+    if (chkAll) {
+      chkAll.checked = false;
+      chkAll.indeterminate = false;
+    }
+    updateBatchDock();
+    if ((prevView === "skills" && viewName === "stashed") || (prevView === "stashed" && viewName === "skills")) {
+      state.search = "";
+      const si = $("#search-input");
+      if (si) si.value = "";
+    }
+    if (viewName !== "install") {
+      state.installTargetAgent = null;
+    }
+  }
+  document.querySelectorAll("#nav-views .arc-nav-item").forEach((n) => {
+    const isActiveView = n.dataset.view === viewName;
+    n.classList.toggle("active", isActiveView);
+    if (isActiveView) n.setAttribute("aria-current", "page");
+    else n.removeAttribute("aria-current");
+  });
+  const showSpaceActive = viewName === "skills";
+  document.querySelectorAll("#fav-agents .fav-tile, #extra-agents-list .extra-agent-btn").forEach((t) => {
+    const isActiveTile = showSpaceActive && t.dataset.agent === state.agent;
+    t.classList.toggle("active", isActiveTile);
+    t.setAttribute("aria-pressed", String(isActiveTile));
+  });
   const showSkillsPanel = viewName === "skills" || viewName === "stashed";
   $("#view-skills").hidden = !showSkillsPanel;
   $("#view-heatmap").hidden = viewName !== "heatmap";
   $("#view-updates").hidden = viewName !== "updates";
   $("#view-doctor").hidden = viewName !== "doctor";
   $("#view-install").hidden = viewName !== "install";
-  updateCanvasTitle();
-  updateCanvasActions();
+
+  if (viewName === "stashed") {
+    state.filter = "stashed";
+    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
+      b.classList.toggle("active", b.dataset.filter === "stashed")
+    );
+  } else if (viewName === "skills" && state.filter === "stashed") {
+    state.filter = "all";
+    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
+      b.classList.toggle("active", b.dataset.filter === "all")
+    );
+  }
+
+  renderHeaderMetaAndFilters();
 
   if (prevView !== viewName) {
     const activeSection = showSkillsPanel ? $("#view-skills") : $(`#view-${viewName}`);
@@ -2148,19 +2778,9 @@ function switchView(viewName) {
   }
 
   if (viewName === "stashed") {
-    state.filter = "stashed";
-    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
-      b.classList.toggle("active", b.dataset.filter === "stashed")
-    );
     renderWhisperStrip();
     renderSkillsList();
   } else if (viewName === "skills") {
-    if (state.filter === "stashed") {
-      state.filter = "all";
-      document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
-        b.classList.toggle("active", b.dataset.filter === "all")
-      );
-    }
     renderWhisperStrip();
     renderSkillsList();
   } else if (viewName === "heatmap") {
@@ -2191,11 +2811,13 @@ const bindState = {
   discoveredCandidates: [],
   pickedRepo: null,
   detectSeq: 0,
+  discoverSeq: 0,
 };
 
 const batchDiscoverState = {
   results: [],
   selections: new Map(),
+  seq: 0,
 };
 
 function resetBindDetectUI() {
@@ -2203,12 +2825,23 @@ function resetBindDetectUI() {
   bindState.manualEdited = false;
   bindState.discoveredCandidates = [];
   bindState.pickedRepo = null;
+  bindState.discoverSeq++;
   $("#bind-detect-status").hidden = true;
   $("#bind-candidates").hidden = true;
   $("#bind-candidates").innerHTML = "";
   $("#bind-discover-box").hidden = true;
   $("#bind-discover-list").innerHTML = "";
   $("#bind-advanced").open = false;
+  const detectBtn = $("#bind-detect-btn");
+  if (detectBtn) {
+    detectBtn.disabled = false;
+    detectBtn.textContent = "重新识别";
+  }
+  const discoverBtn = $("#bind-discover-btn");
+  if (discoverBtn) {
+    discoverBtn.disabled = false;
+    discoverBtn.textContent = "自动查找仓库";
+  }
 }
 
 function confidenceBadgeHtml(conf) {
@@ -2300,7 +2933,7 @@ function renderSingleDiscoverCandidates(result) {
         <div class="discover-cand-card ${picked}">
           <div class="discover-cand-main">
             <div class="discover-cand-head">
-              <a href="${esc(c.url)}" target="_blank" rel="noreferrer">${esc(c.repo)} ↗</a>
+              <a href="${esc(safeUrl(c.url))}" target="_blank" rel="noreferrer">${esc(c.repo)} ↗</a>
               ${confidenceBadgeHtml(c.confidence)}
               ${subBadge}
               ${simBadge}
@@ -2343,6 +2976,7 @@ function applyDiscoveredCandidateToForm(cand, showStatus = true) {
 }
 
 async function runSingleDiscover(name) {
+  const reqSeq = ++bindState.discoverSeq;
   const btn = $("#bind-discover-btn");
   const box = $("#bind-discover-box");
   const statusEl = $("#bind-discover-status");
@@ -2353,23 +2987,31 @@ async function runSingleDiscover(name) {
   statusEl.className = "detect-status";
   statusEl.textContent = `正在多源查找「${name}」（本地线索 → skills.sh → SkillHub → GitHub，纯只读）...`;
   listEl.innerHTML = "";
+  const isStale = () =>
+    reqSeq !== bindState.discoverSeq ||
+    !$("#bind-dialog").open ||
+    $("#bind-skill-name").textContent !== name;
   try {
     const data = await api("/api/discover", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ names: [name] }),
     });
+    if (isStale()) return;
     const result = (data.results || [])[0];
     renderSingleDiscoverCandidates(result);
     if (result?.status === "matched" && result.recommended) {
       applyDiscoveredCandidateToForm(result.recommended, false);
     }
   } catch (err) {
+    if (isStale()) return;
     statusEl.className = "detect-status danger";
     statusEl.textContent = `自动查找失败：${err.message}`;
   } finally {
-    btn.disabled = false;
-    btn.textContent = "自动查找仓库";
+    if (reqSeq === bindState.discoverSeq) {
+      btn.disabled = false;
+      btn.textContent = "自动查找仓库";
+    }
   }
 }
 
@@ -2464,7 +3106,7 @@ function renderBatchDiscoverResults() {
 
   summaryEl.hidden = false;
   summaryEl.innerHTML = `
-    <span class="pill tool-on">高置信推荐 ${matched.length}（已预选）</span>
+    <span class="pill tool-on">高置信推荐 ${matched.length}（默认未选，请核对后勾选）</span>
     <span class="pill warn">多源待核对 ${ambiguous.length}（默认未选）</span>
     <span class="pill">未找到 ${notFound.length}</span>
   `;
@@ -2485,7 +3127,7 @@ function renderBatchDiscoverResults() {
             : "";
           const signals = activeCand ? (activeCand.reasons || []).slice(0, 3).join(" · ") : "未在公开索引中找到匹配项";
           const ghLink = activeCand
-            ? `<a href="${esc(activeCand.url)}" target="_blank" rel="noreferrer" class="btn-link">打开 GitHub ↗</a>`
+            ? `<a href="${esc(safeUrl(activeCand.url))}" target="_blank" rel="noreferrer" class="btn-link">打开 GitHub ↗</a>`
             : `<button type="button" class="btn-link" data-manual-bind-from-batch="${esc(r.skill)}">手动填写</button>`;
 
           return `
@@ -2509,7 +3151,7 @@ function renderBatchDiscoverResults() {
   };
 
   container.innerHTML =
-    renderGroup("高置信推荐（已默认勾选，请快速核对后确认）", matched) +
+    renderGroup("高置信推荐（默认不勾选，核对仓库无误后再勾选确认）", matched) +
     renderGroup("存在多源歧义或待核对（默认不勾选，请选择正确仓库并勾选）", ambiguous) +
     renderGroup("未找到公开仓库（建议保持本地或手动填写）", notFound) ||
     `<div class="empty-state">太棒了，当前所有外部技能都已经关联了上游 GitHub 仓库！</div>`;
@@ -2523,6 +3165,7 @@ async function openBatchDiscoverModal() {
     showToast("当前没有待关联的外部技能");
     return;
   }
+  const reqSeq = ++batchDiscoverState.seq;
   batchDiscoverState.results = [];
   batchDiscoverState.selections.clear();
   $("#discover-summary").hidden = true;
@@ -2538,6 +3181,7 @@ async function openBatchDiscoverModal() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ names: unbound.map((s) => s.name) }),
     });
+    if (reqSeq !== batchDiscoverState.seq || !dlg.open) return;
     batchDiscoverState.results = data.results || [];
     for (const r of batchDiscoverState.results) {
       const recIdx =
@@ -2545,13 +3189,16 @@ async function openBatchDiscoverModal() {
           ? Math.max(0, r.candidates.findIndex((c) => c.repo === r.recommended.repo))
           : 0;
       batchDiscoverState.selections.set(r.skill, {
-        checked: r.status === "matched" && Boolean(r.recommended),
+        // Default-unchecked everywhere: binding changes the update channel,
+        // so nothing may be pre-selected (matches CLI discover -i default-skip).
+        checked: false,
         candidateIndex: recIdx,
       });
     }
     $("#discover-loading").hidden = true;
     renderBatchDiscoverResults();
   } catch (err) {
+    if (reqSeq !== batchDiscoverState.seq || !dlg.open) return;
     $("#discover-loading").hidden = true;
     $("#discover-results").innerHTML = `<div class="empty-state">查找失败：${esc(err.message)}</div>`;
   }
@@ -2625,20 +3272,26 @@ async function confirmBatchDiscoverBind() {
 /* ============================================================
    PHASE 2: DIFF PREVIEW & ROLLBACK
    ============================================================ */
-const diffPreviewState = { skill: null, force: false };
+const diffPreviewState = { skill: null, force: false, reqSeq: 0, needsRiskAck: false };
 
 async function openDiffPreviewModal(skillName, force = false) {
+  const reqSeq = ++diffPreviewState.reqSeq;
   diffPreviewState.skill = skillName;
   diffPreviewState.force = force;
   const dlg = $("#diff-dialog");
   $("#diff-title").textContent = `查看文件变更与风险提示 · ${skillName}`;
   $("#diff-sub-badges").innerHTML = "";
+  $("#diff-release-notes").hidden = true;
+  $("#diff-release-notes").textContent = "";
   $("#diff-content").hidden = true;
   $("#diff-loading").hidden = false;
   const applyBtn = $("#diff-apply-btn");
   applyBtn.disabled = true;
   applyBtn.className = force ? "btn btn-danger" : "btn btn-primary";
   applyBtn.textContent = force ? "先备份并覆盖升级" : "确认升级";
+  diffPreviewState.needsRiskAck = false;
+  $("#diff-risk-ack-wrap").hidden = true;
+  $("#diff-risk-ack").checked = false;
   dlg.showModal();
 
   try {
@@ -2647,6 +3300,7 @@ async function openDiffPreviewModal(skillName, force = false) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: skillName }),
     });
+    if (reqSeq !== diffPreviewState.reqSeq || !dlg.open) return;
     const p = data.preview;
     const verJump = p.remoteVersion
       ? `${p.localVersion ? p.localVersion + " → " : ""}${p.remoteVersion}`
@@ -2655,7 +3309,7 @@ async function openDiffPreviewModal(skillName, force = false) {
       <span class="pill" style="font-family:var(--font-mono)">${esc(p.repo)}${p.subpath ? "/" + esc(p.subpath) : ""}</span>
       <span class="pill trigger-auto">${p.trackUsed === "release" ? "Release 正式版" : "main 分支"}</span>
       <span class="pill" style="font-family:var(--font-mono)">${esc(verJump)}</span>
-      ${p.releaseUrl ? `<a href="${esc(p.releaseUrl)}" target="_blank" rel="noreferrer" class="btn-link">Release ↗</a>` : ""}
+      ${p.releaseUrl ? `<a href="${esc(safeUrl(p.releaseUrl))}" target="_blank" rel="noreferrer" class="btn-link">Release ↗</a>` : ""}
     `;
 
     const notesEl = $("#diff-release-notes");
@@ -2735,12 +3389,24 @@ async function openDiffPreviewModal(skillName, force = false) {
       applyBtn.className = "btn btn-danger";
       applyBtn.textContent = "先备份并覆盖升级（检测到本地改动）";
     }
-    applyBtn.disabled = false;
+    // Risk gate: HIGH findings or newly added production scripts require explicit acknowledgement
+    const needsAck = s.riskHigh > 0 || (p.risks || []).some((r) => r.category === "new-script-file");
+    diffPreviewState.needsRiskAck = needsAck;
+    if (needsAck) {
+      $("#diff-risk-ack-wrap").hidden = false;
+      $("#diff-risk-ack").checked = false;
+      applyBtn.disabled = true;
+    } else {
+      applyBtn.disabled = false;
+    }
     $("#diff-loading").hidden = true;
     $("#diff-content").hidden = false;
   } catch (err) {
+    if (reqSeq !== diffPreviewState.reqSeq || !dlg.open) return;
     $("#diff-loading").hidden = true;
     $("#diff-content").hidden = false;
+    $("#diff-release-notes").hidden = true;
+    $("#diff-release-notes").textContent = "";
     $("#diff-summary").innerHTML = "";
     $("#diff-risk-panel").innerHTML = "";
     $("#diff-files").innerHTML = `<div class="empty-state">无法生成 Diff 预览：${esc(err.message)}</div>`;
@@ -2748,10 +3414,32 @@ async function openDiffPreviewModal(skillName, force = false) {
 }
 
 async function runRollbackSnapshot(snapshotId, skillName) {
+  let plan = null;
+  try {
+    const planData = await api("/api/rollback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ snapshotId, planOnly: true }),
+    });
+    plan = planData.plan;
+  } catch {
+    plan = null;
+  }
+  const removeList = plan?.filesToRemove?.length
+    ? `\n将删除 ${plan.filesToRemove.length} 个快照外文件：${plan.filesToRemove.slice(0, 8).join(", ")}${plan.filesToRemove.length > 8 ? " 等" : ""}`
+    : "";
+  const scopeNote = plan?.copyLabel
+    ? `仅恢复此副本（${plan.copyLabel}），其余副本不变。`
+    : plan?.sameBatchSnapshotIds?.length > 1
+      ? `同批共 ${plan.sameBatchSnapshotIds.length} 个副本快照，本次仅恢复此副本。`
+      : "";
   const ok = await confirmAction({
     title: `确认将「${skillName}」回滚到此快照？`,
-    desc: `快照 ID：${snapshotId}。回滚会还原快照时的文件状态，并自动移除升级后多出来的非私有文件。`,
+    desc: plan
+      ? `快照 ID：${snapshotId}。将恢复 ${plan.filesToRestore ?? 0} 个文件到 ${plan.targetDir ?? ""}。${removeList}${scopeNote ? `\n${scopeNote}` : ""}`
+      : `快照 ID：${snapshotId}。回滚会还原快照时的文件状态，并自动移除升级后多出来的非私有文件。`,
     note: "双保险机制：回滚前会自动把当前版本再次备份为 pre-rollback 快照，同时完整保留 config/servers.json 等本地私有配置。",
+    danger: true,
     okText: "确认回滚",
   });
   if (!ok) return;
@@ -2764,6 +3452,7 @@ async function runRollbackSnapshot(snapshotId, skillName) {
     });
     state.report = data.report;
     state.snapshots = data.snapshots || [];
+    invalidateUpdatesFor([skillName]);
     renderAll();
     if (state.drawerSkill === skillName) openDrawer(skillName);
     showToast(data.result?.message || `已将「${skillName}」回滚至快照`);
@@ -2794,25 +3483,58 @@ function syncInstallConfirmButton() {
 }
 
 function precheckInstallAgents() {
-  const activeByAgent = state.report?.summary?.byAgentActive || {};
+  const allAgents = state.report?.agents || [];
+  const detected = allAgents.filter((a) => a.detected);
+  const others = detected.length > 0 ? allAgents.filter((a) => !a.detected) : [];
+
+  const primaryList = detected.length > 0 ? detected : allAgents;
   const defaults = new Set();
-  if (state.agent !== "all") {
-    defaults.add(state.agent);
+  if (state.installTargetAgent) {
+    defaults.add(state.installTargetAgent);
   } else {
-    for (const id of ["agents", "claude", "codex", "gemini"]) {
-      if ((activeByAgent[id] ?? 0) > 0) defaults.add(id);
+    const withActive = primaryList.filter((a) => a.activeCount > 0);
+    for (const a of withActive.length > 0 ? withActive : primaryList) {
+      defaults.add(a.id);
     }
     if (defaults.size === 0) defaults.add("agents");
   }
-  document.querySelectorAll("#inst-agent-checks input[type='checkbox']").forEach((el) => {
-    el.checked = defaults.has(el.value);
-  });
+
+  const chipHtml = (a, checked) => `
+    <label class="agent-check-chip" title="${esc(formatAgentTooltip(a))}">
+      <input type="checkbox" data-inst-agent="${esc(a.id)}" value="${esc(a.id)}" ${checked ? "checked" : ""} />
+      <span class="agent-check-dot" style="background:${esc(a.color)}" aria-hidden="true"></span>
+      <span>${esc(a.label)}</span>
+    </label>
+  `;
+
+  const mainBox = $("#inst-agent-checks");
+  if (mainBox) {
+    mainBox.innerHTML = primaryList.map((a) => chipHtml(a, defaults.has(a.id))).join("");
+  }
+
+  const otherFold = $("#inst-other-agents-fold");
+  const otherSummary = $("#inst-other-agents-summary");
+  const otherBox = $("#inst-other-agent-checks");
+  if (otherFold && otherBox) {
+    if (others.length > 0) {
+      otherFold.hidden = false;
+      otherFold.open = false;
+      if (otherSummary) otherSummary.textContent = `显示本机未检测到的其他 AI 工具 (${others.length})`;
+      otherBox.innerHTML = others.map((a) => chipHtml(a, defaults.has(a.id))).join("");
+    } else {
+      otherFold.hidden = true;
+      otherBox.innerHTML = "";
+    }
+  }
 }
+
+const installSearchState = { seq: 0 };
 
 async function runInstallSearch(e) {
   e.preventDefault();
   const q = $("#install-search-input").value.trim();
   if (!q) return;
+  const reqSeq = ++installSearchState.seq;
   const btn = $("#install-search-btn");
   const warnEl = $("#install-search-warnings");
   const listEl = $("#install-search-results");
@@ -2833,6 +3555,7 @@ async function runInstallSearch(e) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ query: q }),
     });
+    if (reqSeq !== installSearchState.seq) return;
     if (data.warnings?.length > 0) {
       warnEl.textContent = data.warnings.join(" · ");
       warnEl.hidden = false;
@@ -2862,7 +3585,7 @@ async function runInstallSearch(e) {
                 ${installedPill}
               </div>
               <p class="item-card-sub">
-                仓库：<a href="${esc(item.url)}" target="_blank" rel="noreferrer" class="btn-link">${esc(item.repo)} ↗</a>
+                仓库：<a href="${esc(safeUrl(item.url))}" target="_blank" rel="noreferrer" class="btn-link">${esc(item.repo)} ↗</a>
                 ${desc ? " · " + esc(desc) : ""}
               </p>
             </div>
@@ -2872,10 +3595,13 @@ async function runInstallSearch(e) {
       })
       .join("");
   } catch (err) {
+    if (reqSeq !== installSearchState.seq) return;
     listEl.innerHTML = `<div class="empty-state">检索失败：${esc(err.message)}</div>`;
   } finally {
-    btn.disabled = false;
-    btn.textContent = "搜索技能";
+    if (reqSeq === installSearchState.seq) {
+      btn.disabled = false;
+      btn.textContent = "搜索技能";
+    }
   }
 }
 
@@ -3004,11 +3730,14 @@ async function confirmInstallFromPreview() {
     showToast("请先勾选风险/覆盖确认框");
     return;
   }
-  const agents = Array.from(document.querySelectorAll("#inst-agent-checks input:checked")).map((el) => el.value);
+  const agents = Array.from(
+    document.querySelectorAll("#install-preview-dialog input[data-inst-agent]:checked")
+  ).map((el) => el.value);
   if (agents.length === 0) {
     showToast("请至少选择一个目标 AI 工具");
     return;
   }
+  const reqSeq = installPreviewState.reqSeq;
   installPreviewState.installing = true;
   const btn = $("#inst-prev-confirm");
   btn.disabled = true;
@@ -3028,26 +3757,41 @@ async function confirmInstallFromPreview() {
     });
     state.report = data.report;
     invalidateUpdatesFor([p.skillName]);
-    installPreviewState.reqSeq++;
-    $("#install-preview-dialog").close();
+    if (reqSeq === installPreviewState.reqSeq) {
+      installPreviewState.installing = false;
+      installPreviewState.reqSeq++;
+      const dlg = $("#install-preview-dialog");
+      if (dlg.open) dlg.close();
+    }
     renderAll();
     showToast(data.result?.message || `已安装「${p.skillName}」`);
   } catch (err) {
     showToast(`安装失败：${err.message}`);
-    btn.textContent = installPreviewState.hasExactOverlap
-      ? "先备份并覆盖安装"
-      : installPreviewState.needsRiskAck
-        ? "确认知晓风险并安装"
-        : "确认安装";
+    if (reqSeq === installPreviewState.reqSeq) {
+      btn.textContent = installPreviewState.hasExactOverlap
+        ? "先备份并覆盖安装"
+        : installPreviewState.needsRiskAck
+          ? "确认知晓风险并安装"
+          : "确认安装";
+    }
   } finally {
-    installPreviewState.installing = false;
-    syncInstallConfirmButton();
+    if (reqSeq === installPreviewState.reqSeq) {
+      installPreviewState.installing = false;
+      syncInstallConfirmButton();
+    }
   }
 }
 
 async function runDoctorFixAll() {
   const items = getAutoFixableDefects();
   if (items.length === 0) return;
+  const ok = await confirmAction({
+    title: `确认自动修复 ${items.length} 处体检问题？`,
+    desc: "将直接修改对应技能的 SKILL.md（仅限去 BOM、文件名大小写规范两类安全问题）。",
+    note: "修复前会为每个技能目录自动保存回滚快照，修复后会刷新更新基线哈希，不影响后续正常升级。",
+    okText: `确认修复 (${items.length})`,
+  });
+  if (!ok) return;
   const btn = $("#btn-doctor-fix-all-top");
   btn.disabled = true;
   btn.textContent = "修复中...";
@@ -3055,7 +3799,7 @@ async function runDoctorFixAll() {
     const data = await api("/api/doctor-fix", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ items }),
+      body: JSON.stringify({ items, confirmed: true }),
     });
     state.report = data.report;
     renderAll();
@@ -3076,21 +3820,37 @@ function selectAgentSpace(agent, targetView = "skills") {
   if (state.agent !== agent) {
     state.selected.clear();
     const chkAll = $("#check-all");
-    if (chkAll) chkAll.checked = false;
+    if (chkAll) {
+      chkAll.checked = false;
+      chkAll.indeterminate = false;
+    }
+    updateBatchDock();
+    if (state.filter === "stashed" || state.filter === "cold" || state.filter === "untracked") {
+      state.filter = "all";
+      document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
+        b.classList.toggle("active", b.dataset.filter === "all")
+      );
+    }
   }
   state.agent = agent;
-  document.querySelectorAll("#fav-agents .fav-tile").forEach((t) =>
+  document.querySelectorAll("#fav-agents .fav-tile, #extra-agents-list .extra-agent-btn").forEach((t) =>
     t.classList.toggle("active", t.dataset.agent === agent)
   );
-  $("#btn-agent-gemini").classList.toggle("active", agent === "gemini");
   if (targetView) switchView(targetView);
-  else renderSkillsList();
+  else {
+    renderHeaderMetaAndFilters();
+    renderSkillsList();
+  }
 }
 
-document.querySelectorAll("#fav-agents .fav-tile").forEach((tile) => {
-  tile.addEventListener("click", () => selectAgentSpace(tile.dataset.agent));
+$("#fav-agents")?.addEventListener("click", (e) => {
+  const tile = e.target.closest("[data-agent]");
+  if (tile) selectAgentSpace(tile.dataset.agent);
 });
-$("#btn-agent-gemini").addEventListener("click", () => selectAgentSpace("gemini"));
+$("#extra-agents-list")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-agent]");
+  if (btn) selectAgentSpace(btn.dataset.agent);
+});
 
 $("#btn-mobile-menu")?.addEventListener("click", openMobileMenu);
 $("#btn-mobile-close")?.addEventListener("click", () => closeMobileMenu(true));
@@ -3107,6 +3867,21 @@ document.querySelectorAll("#nav-views .arc-nav-item").forEach((btn) => {
 document.querySelectorAll("#theme-dots .space-dot-btn").forEach((btn) => {
   btn.addEventListener("click", () => setArcTheme(btn.dataset.theme));
 });
+$("#theme-dots")?.addEventListener("keydown", (e) => {
+  const btns = Array.from(document.querySelectorAll("#theme-dots .space-dot-btn"));
+  const idx = btns.findIndex((b) => b === document.activeElement);
+  if (idx < 0) return;
+  let nextIdx = null;
+  if (e.key === "ArrowRight" || e.key === "ArrowDown") nextIdx = (idx + 1) % btns.length;
+  else if (e.key === "ArrowLeft" || e.key === "ArrowUp") nextIdx = (idx - 1 + btns.length) % btns.length;
+  else if (e.key === "Home") nextIdx = 0;
+  else if (e.key === "End") nextIdx = btns.length - 1;
+  if (nextIdx === null) return;
+  e.preventDefault();
+  const target = btns[nextIdx];
+  setArcTheme(target.dataset.theme);
+  target.focus();
+});
 
 $("#meta-goto-active").addEventListener("click", () => {
   state.filter = "active";
@@ -3115,7 +3890,19 @@ $("#meta-goto-active").addEventListener("click", () => {
   );
   switchView("skills");
 });
-$("#meta-goto-stashed").addEventListener("click", () => switchView("stashed"));
+$("#meta-goto-stashed").addEventListener("click", () => {
+  const scope = getSpaceScope();
+  if (scope.isScoped && scope.stashedCount > 0) {
+    state.filter = "stashed";
+    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
+      b.classList.toggle("active", b.dataset.filter === "stashed")
+    );
+    renderHeaderMetaAndFilters();
+    renderSkillsList();
+  } else {
+    switchView("stashed");
+  }
+});
 $("#meta-goto-updates").addEventListener("click", () => switchView("updates"));
 $("#meta-goto-doctor").addEventListener("click", () => switchView("doctor"));
 
@@ -3149,9 +3936,11 @@ $("#cmd-list").addEventListener("mousemove", (e) => {
   const idx = Number.parseInt(it.dataset.cmdIdx, 10);
   if (!Number.isNaN(idx) && idx !== state.cmdActiveIndex) {
     state.cmdActiveIndex = idx;
-    document.querySelectorAll("#cmd-list .cmd-item").forEach((el, i) =>
-      el.classList.toggle("active", i === idx)
-    );
+    document.querySelectorAll("#cmd-list .cmd-item").forEach((el, i) => {
+      el.classList.toggle("active", i === idx);
+      el.setAttribute("aria-selected", String(i === idx));
+    });
+    $("#cmd-input")?.setAttribute("aria-activedescendant", `cmd-opt-${idx}`);
   }
 });
 
@@ -3162,6 +3951,7 @@ document.addEventListener("keydown", (e) => {
   const tag = document.activeElement?.tagName;
   const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    if (document.querySelector("dialog[open]")) return;
     e.preventDefault();
     openCmdPalette();
   } else if (e.key === "/" && !inInput && (state.view === "skills" || state.view === "stashed")) {
@@ -3174,12 +3964,19 @@ document.addEventListener("keydown", (e) => {
       renderSkillsList();
       return;
     }
-    if ($("#arc-sidebar")?.classList.contains("is-mobile-open")) {
-      closeMobileMenu(true);
+    // One layer at a time; native <dialog> handles its own Escape/cancel.
+    if (document.querySelector("dialog[open]")) return;
+    if ($("#cmd-modal")?.classList.contains("open")) {
+      closeCmdPalette();
       return;
     }
-    closeCmdPalette();
-    if (state.drawerSkill) closeDrawer();
+    if (state.drawerSkill) {
+      closeDrawer();
+      return;
+    }
+    if ($("#arc-sidebar")?.classList.contains("is-mobile-open")) {
+      closeMobileMenu(true);
+    }
   }
 });
 
@@ -3203,9 +4000,14 @@ $("#doctor-category-filters").addEventListener("click", (e) => {
   renderDoctorView();
 });
 
+let searchDebounceTimer = 0;
 $("#search-input").addEventListener("input", (e) => {
-  state.search = e.target.value;
-  renderSkillsList();
+  const value = e.target.value;
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(() => {
+    state.search = value;
+    renderSkillsList();
+  }, 120);
 });
 $("#sort-select").addEventListener("change", (e) => {
   state.sort = e.target.value;
@@ -3224,50 +4026,60 @@ $("#check-all").addEventListener("change", (e) => {
   const rows = getFilteredSkills();
   if (e.target.checked) rows.forEach((r) => state.selected.add(r.name));
   else rows.forEach((r) => state.selected.delete(r.name));
+  e.target.indeterminate = false;
   renderSkillsList();
 });
 
-async function promptStashAllCold() {
-  const names = state.report.skills
-    .filter((s) => s.activeAgents.length > 0 && (s.hits30d ?? 0) === 0)
-    .map((s) => s.name);
+async function promptStashAllCold(forceGlobal = false) {
+  const scope = getSpaceScope();
+  const useScoped = !forceGlobal && scope.isScoped;
+  const names = useScoped
+    ? scope.coldActive.map((s) => s.name)
+    : state.report.skills
+        .filter((s) => s.activeAgents.length > 0 && (s.hits30d ?? 0) === 0)
+        .map((s) => s.name);
   if (names.length === 0) return;
+  const targetLabel = useScoped ? `「${getAgentMeta(scope.agentId).label}」中 ` : "";
   const ok = await confirmAction({
-    title: `确认暂存全部 ${names.length} 个近 30 天未使用的技能？`,
+    title: `确认暂存${targetLabel}全部 ${names.length} 个近 30 天未使用的技能？`,
     desc: "它们将被移入暂存柜（不删任何文件），可降低模型触发干扰，随时可一键恢复。",
     items: names,
     note: "随时可在左侧「暂存柜」一键原样恢复。",
     okText: `确认暂存 (${names.length})`,
   });
-  if (ok) toggleSkills("stash", names);
+  if (ok) toggleSkills("stash", names, useScoped ? [scope.agentId] : undefined);
 }
 
-$("#btn-stash-all-cold").addEventListener("click", promptStashAllCold);
-$("#btn-hm-stash-cold").addEventListener("click", promptStashAllCold);
+$("#btn-stash-all-cold").addEventListener("click", () => promptStashAllCold(false));
+$("#btn-hm-stash-cold").addEventListener("click", () => promptStashAllCold(true));
 
 $("#btn-restore-all-stashed").addEventListener("click", async () => {
-  const names = state.report.skills.filter((s) => s.stashedAgents.length > 0).map((s) => s.name);
+  const scope = getSpaceScope();
+  const useScoped = state.view === "skills" && scope.isScoped;
+  const names = (useScoped ? scope.skills : state.report.skills)
+    .filter((s) => (useScoped ? s.stashedAgents.includes(scope.agentId) : s.stashedAgents.length > 0))
+    .map((s) => s.name);
   if (names.length === 0) return;
   const ok = await confirmAction({
-    title: `确认恢复全部 ${names.length} 个已暂存技能？`,
+    title: `确认恢复${useScoped ? `「${getAgentMeta(scope.agentId).label}」中` : ""}全部 ${names.length} 个已暂存技能？`,
     desc: "它们将原样恢复到各自的 AI 工具目录中。",
     items: names,
     okText: "确认恢复启用",
   });
-  if (ok) toggleSkills("unstash", names);
+  if (ok) toggleSkills("unstash", names, useScoped ? [scope.agentId] : undefined);
 });
 
 // User explicitly checked these items -> execute directly with 8s Toast Undo (no interrupting modal)
 $("#btn-batch-stash").addEventListener("click", () => {
   const names = Array.from(state.selected);
   if (names.length === 0) return;
-  const agents = state.agent !== "all" ? [state.agent] : undefined;
+  const agents = state.view === "skills" && state.agent !== "all" ? [state.agent] : undefined;
   toggleSkills("stash", names, agents);
 });
 $("#btn-batch-unstash").addEventListener("click", () => {
   const names = Array.from(state.selected);
   if (names.length === 0) return;
-  const agents = state.agent !== "all" ? [state.agent] : undefined;
+  const agents = state.view === "skills" && state.agent !== "all" ? [state.agent] : undefined;
   toggleSkills("unstash", names, agents);
 });
 $("#btn-batch-clear").addEventListener("click", () => {
@@ -3282,7 +4094,12 @@ $("#btn-refresh").addEventListener("click", () => {
     [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
     { duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
   );
-  loadScan().then(() => showToast("已重新扫描本机技能"));
+  loadScan()
+    .then(() => showToast("已重新扫描本机技能"))
+    .catch((err) => {
+      if (!state.report) renderInitialLoadError(err);
+      showToast(`刷新失败：${err.message}`);
+    });
 });
 $("#btn-heatmap-refresh-top").addEventListener("click", () => runRefreshTelemetry(false));
 $("#btn-doctor-fix-all-top").addEventListener("click", runDoctorFixAll);
@@ -3346,6 +4163,7 @@ let bindAutoDetectTimer = null;
 $("#bind-repo").addEventListener("input", () => {
   bindState.detectedSubpath = null;
   bindState.manualEdited = false;
+  bindState.pendingOverwriteKey = null;
   bindState.detectSeq++;
   $("#bind-subpath").value = "";
   $("#bind-candidates").hidden = true;
@@ -3416,21 +4234,41 @@ $("#bind-form").addEventListener("submit", async (e) => {
   const repo = $("#bind-repo").value.trim();
   const subpath = $("#bind-subpath").value.trim();
   const submitBtn = $("#bind-submit-btn");
+  // Overwrite guard: replacing an existing different binding needs an explicit
+  // second confirmation inside the same dialog (stacked native dialogs are avoided).
+  const currentSkill = state.report?.skills?.find((s) => s.name === name);
+  const prevRepoFull = currentSkill?.source?.repo
+    ? `${currentSkill.source.repo}${currentSkill.source.subpath ? "/" + currentSkill.source.subpath : ""}`
+    : null;
+  const newRepoMatch = repo.match(/github\.com\/([^/\s]+\/[^/\s]+)/i) || repo.match(/^([^/\s]+\/[^/\s]+)$/);
+  const newRepoFull = newRepoMatch ? `${newRepoMatch[1]}${subpath ? "/" + subpath : ""}` : repo;
+  const overwriteKey = `${prevRepoFull ?? ""}->${newRepoFull}`;
+  if (prevRepoFull && prevRepoFull.toLowerCase() !== newRepoFull.toLowerCase()) {
+    if (bindState.pendingOverwriteKey !== overwriteKey) {
+      bindState.pendingOverwriteKey = overwriteKey;
+      showDetectStatus(
+        `该技能已有来源：${prevRepoFull}。新来源将变为：${newRepoFull}。如确认覆盖，请再次点击「确认关联」。`,
+        "warn"
+      );
+      return;
+    }
+    bindState.pendingOverwriteKey = null;
+  }
   submitBtn.disabled = true;
   submitBtn.textContent = "处理中...";
   try {
-    const res = await fetch("/api/bind", {
+    const data = await api("/api/bind", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      allowOkFalse: true,
       body: JSON.stringify({ name, repo, subpath, manualSubpath: bindState.manualEdited }),
     });
-    const data = await res.json();
     if (data.needsSelection) {
       showDetectStatus(data.error, "warn");
       renderBindCandidates(data.candidates);
       return;
     }
-    if (!res.ok || data.ok === false) {
+    if (data.ok === false) {
       showDetectStatus(data.error || "关联失败", "danger");
       return;
     }
@@ -3468,20 +4306,30 @@ $("#bind-form").addEventListener("submit", async (e) => {
 
 $("#diff-cancel").addEventListener("click", () => $("#diff-dialog").close());
 $("#diff-close-x").addEventListener("click", () => $("#diff-dialog").close());
+$("#diff-risk-ack").addEventListener("change", (e) => {
+  $("#diff-apply-btn").disabled = !e.target.checked;
+});
 $("#diff-apply-btn").addEventListener("click", () => {
   if (!diffPreviewState.skill) return;
+  const riskAcknowledged = !diffPreviewState.needsRiskAck || $("#diff-risk-ack").checked;
+  if (diffPreviewState.needsRiskAck && !riskAcknowledged) return;
   $("#diff-dialog").close();
-  runApplyUpdates([diffPreviewState.skill], diffPreviewState.force);
+  runApplyUpdates([diffPreviewState.skill], diffPreviewState.force, { riskAcknowledged });
 });
 
 const closeInstallPreview = () => {
   installPreviewState.reqSeq++;
-  $("#install-preview-dialog").close();
+  installPreviewState.installing = false;
+  const dlg = $("#install-preview-dialog");
+  if (dlg.open) dlg.close();
 };
 $("#install-search-form").addEventListener("submit", runInstallSearch);
 $("#inst-prev-cancel").addEventListener("click", closeInstallPreview);
 $("#inst-prev-close-x").addEventListener("click", closeInstallPreview);
-$("#install-preview-dialog").addEventListener("cancel", () => { installPreviewState.reqSeq++; });
+$("#install-preview-dialog").addEventListener("cancel", () => {
+  installPreviewState.reqSeq++;
+  installPreviewState.installing = false;
+});
 $("#inst-prev-confirm").addEventListener("click", confirmInstallFromPreview);
 $("#inst-risk-ack").addEventListener("change", syncInstallConfirmButton);
 
@@ -3500,7 +4348,35 @@ document.addEventListener("click", (e) => {
     if (chk.checked) state.selected.add(chk.dataset.name);
     else state.selected.delete(chk.dataset.name);
     chk.closest(".arc-row")?.classList.toggle("is-selected", chk.checked);
+    syncCheckAllState();
     updateBatchDock();
+    return;
+  }
+
+  const retryScanBtn = e.target.closest("[data-retry-scan]");
+  if (retryScanBtn) {
+    retryScanBtn.disabled = true;
+    retryScanBtn.textContent = "重试中...";
+    loadScan()
+      .then(() => showToast("已重新扫描本机技能"))
+      .catch((err) => {
+        renderInitialLoadError(err);
+        showToast(`加载失败：${err.message}`);
+      });
+    return;
+  }
+
+  const installForAgent = e.target.closest("[data-install-for-agent]");
+  if (installForAgent) {
+    state.installTargetAgent = installForAgent.dataset.installForAgent;
+    switchView("install");
+    $("#install-search-input")?.focus();
+    return;
+  }
+
+  const gotoAllSpaces = e.target.closest("[data-goto-all-spaces]");
+  if (gotoAllSpaces) {
+    selectAgentSpace("all", "skills");
     return;
   }
 
@@ -3561,6 +4437,9 @@ document.addEventListener("click", (e) => {
     const key = jumpSuite.dataset.jumpSuite;
     state.expandedSuites.add(key);
     state.filter = "all";
+    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
+      b.classList.toggle("active", b.dataset.filter === "all")
+    );
     state.search = "";
     $("#search-input").value = "";
     // Ensure suite grouping mode is active so suite header renders and scrolls into view
@@ -3584,7 +4463,16 @@ document.addEventListener("click", (e) => {
     const targetEl =
       document.querySelector(`[data-toggle-suite="${CSS.escape(key)}"]`) ||
       document.querySelector(".arc-row");
-    if (targetEl) targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (targetEl) targetEl.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+    return;
+  }
+
+  const restoreStashed = e.target.closest("[data-restore-stashed]");
+  if (restoreStashed) {
+    e.stopPropagation();
+    if (restoreStashed.disabled) return;
+    const skillName = restoreStashed.dataset.restoreStashed;
+    toggleSkills("unstash", [skillName], undefined, restoreStashed);
     return;
   }
 
@@ -3596,7 +4484,7 @@ document.addEventListener("click", (e) => {
     const isOn = toggle.dataset.currentlyOn === "true";
     const specificAgent = toggle.dataset.toggleAgent
       ? [toggle.dataset.toggleAgent]
-      : state.agent !== "all"
+      : state.view === "skills" && state.agent !== "all"
         ? [state.agent]
         : undefined;
     toggleSkills(isOn ? "stash" : "unstash", [skillName], specificAgent, toggle);
@@ -3628,13 +4516,20 @@ document.addEventListener("click", (e) => {
   if (docFix) {
     e.stopPropagation();
     if (docFix.disabled) return;
-    docFix.disabled = true;
-    docFix.textContent = "修复中...";
-    api("/api/doctor-fix", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: docFix.dataset.doctorFix, kind: docFix.dataset.fixKind }),
-    })
+    confirmAction({
+      title: `确认修复「${docFix.dataset.doctorFix}」？`,
+      desc: "将直接修改该技能的 SKILL.md（去 BOM 或规范文件名大小写）。",
+      note: "修复前会自动保存回滚快照，修复后会刷新更新基线哈希。",
+      okText: "确认修复",
+    }).then((confirmed) => {
+      if (!confirmed) return;
+      docFix.disabled = true;
+      docFix.textContent = "修复中...";
+      api("/api/doctor-fix", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: docFix.dataset.doctorFix, kind: docFix.dataset.fixKind, confirmed: true }),
+      })
       .then((data) => {
         state.report = data.report;
         renderAll();
@@ -3645,6 +4540,7 @@ document.addEventListener("click", (e) => {
         docFix.textContent = "一键修复";
         showToast(`修复失败：${err.message}`);
       });
+    });
     return;
   }
 
@@ -3664,35 +4560,15 @@ document.addEventListener("click", (e) => {
 
   const upd = e.target.closest("[data-apply-update]");
   if (upd) {
-    const name = upd.dataset.applyUpdate;
-    const info = getUpdateFor(name);
-    const verJump = info?.remoteVersion
-      ? `${info.localVersion ? info.localVersion + " → " : ""}${info.remoteVersion}`
-      : info?.remoteSha
-        ? `${info.localSha ?? "local"} → ${info.remoteSha}`
-        : "最新版";
-    confirmAction({
-      title: `确认升级「${name}」（${verJump}）？`,
-      desc: info?.source?.repo
-        ? `来源：${info.source.repo}（${info.trackUsed === "release" ? "Release 正式版" : "main 分支"}）。`
-        : "将从上游仓库拉取最新版本。",
-      changelog: info?.releaseNotes || info?.remoteCommitMessage || "",
-      note: "写入前自动保存回滚快照，并保留本地私有配置。",
-      okText: "确认升级",
-    }).then((ok) => { if (ok) runApplyUpdates([name], false); });
+    // Risk gate: direct upgrade must go through Diff preview first (HIGH/new-script
+    // updates require the in-dialog acknowledgement; the core also blocks unacked writes).
+    openDiffPreviewModal(upd.dataset.applyUpdate, false);
     return;
   }
 
   const fupd = e.target.closest("[data-force-update]");
   if (fupd) {
-    const name = fupd.dataset.forceUpdate;
-    confirmAction({
-      title: `确认覆盖本地修改并升级「${name}」？`,
-      desc: "系统检测到你在本地修改过该技能，继续将用上游最新版覆盖本地改动。",
-      note: "高危操作：当前版本会先完整备份至回滚快照，随时可一键回滚。",
-      danger: true,
-      okText: "先备份并覆盖升级",
-    }).then((ok) => { if (ok) runApplyUpdates([name], true); });
+    openDiffPreviewModal(fupd.dataset.forceUpdate, true);
     return;
   }
 
@@ -3700,8 +4576,11 @@ document.addEventListener("click", (e) => {
   const suiteStash = e.target.closest("[data-suite-stash]");
   if (suiteStash) {
     if (suiteStash.disabled) return;
-    const names = JSON.parse(suiteStash.dataset.suiteStash);
-    const agents = state.agent !== "all" ? [state.agent] : undefined;
+    const names = getFilteredSkills()
+      .filter((s) => getSuiteKey(s) === suiteStash.dataset.suiteKey)
+      .map((s) => s.name);
+    if (names.length === 0) { showToast("未找到该套件的技能，请刷新后重试"); return; }
+    const agents = state.view === "skills" && state.agent !== "all" ? [state.agent] : undefined;
     toggleSkills("stash", names, agents, suiteStash);
     return;
   }
@@ -3709,24 +4588,31 @@ document.addEventListener("click", (e) => {
   const suiteUnstash = e.target.closest("[data-suite-unstash]");
   if (suiteUnstash) {
     if (suiteUnstash.disabled) return;
-    const names = JSON.parse(suiteUnstash.dataset.suiteUnstash);
-    const agents = state.agent !== "all" ? [state.agent] : undefined;
+    const names = getFilteredSkills()
+      .filter((s) => getSuiteKey(s) === suiteUnstash.dataset.suiteKey)
+      .map((s) => s.name);
+    if (names.length === 0) { showToast("未找到该套件的技能，请刷新后重试"); return; }
+    const agents = state.view === "skills" && state.agent !== "all" ? [state.agent] : undefined;
     toggleSkills("unstash", names, agents, suiteUnstash);
     return;
   }
 
   const updSuite = e.target.closest("[data-update-suite]");
   if (updSuite) {
-    const names = JSON.parse(updSuite.dataset.updateSuite);
     const repo = updSuite.dataset.suiteRepo;
+    const names = state.updates
+      .filter((u) => u.source?.repo?.toLowerCase() === repo?.toLowerCase() && u.status === "update-available")
+      .map((u) => u.name);
+    if (names.length === 0) { showToast("该套件当前没有可升级的技能，请先重新检查更新"); return; }
     const ver = updSuite.dataset.suiteVer;
-    const notes = updSuite.dataset.suiteNotes || "";
+    const repUpd = state.updates.find((u) => u.source?.repo?.toLowerCase() === repo?.toLowerCase() && u.status === "update-available");
+    const notes = repUpd?.releaseNotes || repUpd?.remoteCommitMessage || "";
     confirmAction({
       title: `确认升级整套「${repo}」至 ${ver}（${names.length} 个技能）？`,
       desc: "将统一拉取对应版本并同步到所有工具目录。",
       items: names,
       changelog: notes,
-      note: "升级前自动保存每个技能的当前旧版快照，随时可回滚。",
+      note: "升级前自动保存每个技能的当前旧版快照，随时可回滚。含 HIGH 风险/新增脚本的技能将被风险门禁拦截，需逐个查看 Diff 后确认。",
       okText: `确认升级 (${names.length})`,
     }).then((ok) => { if (ok) runApplyUpdates(names, false); });
     return;
@@ -3735,6 +4621,7 @@ document.addEventListener("click", (e) => {
   const switchChannel = (namesPayload, label, nextChannel, btnEl) => {
     const prevChannel = nextChannel === "main" ? "stable" : "main";
     const affectedNames = Array.isArray(namesPayload) ? namesPayload : [namesPayload];
+    const prevBtnText = btnEl ? btnEl.textContent : null;
     invalidateUpdatesFor(affectedNames);
     if (btnEl) {
       btnEl.disabled = true;
@@ -3766,16 +4653,23 @@ document.addEventListener("click", (e) => {
         );
       })
       .catch((err) => {
-        if (btnEl) btnEl.disabled = false;
+        if (btnEl) {
+          btnEl.disabled = false;
+          if (prevBtnText !== null) btnEl.textContent = prevBtnText;
+        }
         showToast(`切换失败：${err.message}`);
       });
   };
 
   const chSuite = e.target.closest("[data-switch-suite-channel]");
   if (chSuite) {
-    const names = JSON.parse(chSuite.dataset.switchSuiteChannel);
     const repo = chSuite.dataset.suiteRepo;
-    switchChannel(names, `套件「${repo}」`, chSuite.dataset.nextChannel, chSuite);
+    const names = state.updates
+      .filter((u) => u.source?.repo?.toLowerCase() === repo?.toLowerCase())
+      .map((u) => u.name);
+    const fallbackNames = names.length > 0 ? names : (state.report?.skills || []).filter((s) => s.source?.repo?.toLowerCase() === repo?.toLowerCase()).map((s) => s.name);
+    if (fallbackNames.length === 0) { showToast("未找到该套件的技能，请刷新后重试"); return; }
+    switchChannel(fallbackNames, `套件「${repo}」`, chSuite.dataset.nextChannel, chSuite);
     return;
   }
 
@@ -3848,5 +4742,16 @@ document.addEventListener("click", (e) => {
   }
 });
 
+window.addEventListener("error", (e) => {
+  if (e?.message) showToast(`页面出现异常：${e.message}`);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const msg = e?.reason?.message ?? String(e?.reason ?? "");
+  if (msg) showToast(`页面请求异常：${msg}`);
+});
+
 initPersistedAppearance();
-loadScan().catch((err) => showToast(`加载失败：${err.message}`));
+loadScan().catch((err) => {
+  if (!state.report) renderInitialLoadError(err);
+  showToast(`加载失败：${err.message}`);
+});

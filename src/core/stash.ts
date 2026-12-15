@@ -1,7 +1,27 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentId, StashEntry, StashManifest } from "../types.js";
-import { ALL_AGENTS, type RuntimePaths } from "./paths.js";
+import { getKnownAgentIds, refreshAgentRegistry, type RuntimePaths } from "./paths.js";
+import { backupCorruptFile, writeFileAtomicSync } from "./atomic-write.js";
+import { assertValidSkillName } from "./skill-name.js";
+
+function resolveContainedSkillPath(rootDir: string, skillName: string): string {
+  assertValidSkillName(skillName);
+  const resolvedRoot = path.resolve(rootDir);
+  const target = path.resolve(resolvedRoot, skillName);
+  if (path.dirname(target) !== resolvedRoot) {
+    throw new Error(`非法技能名称 "${skillName}"（路径越界）。`);
+  }
+  return target;
+}
+
+function isPathInside(parentDir: string, childPath: string): boolean {
+  const norm = (p: string) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const parent = norm(parentDir);
+  const child = norm(childPath);
+  const prefix = parent.endsWith(path.sep) ? parent : parent + path.sep;
+  return child === parent || child.startsWith(prefix);
+}
 
 interface LegacyStandbyEntry {
   name: string;
@@ -118,10 +138,9 @@ export function migrateLegacyStandby(paths: RuntimePaths): {
       // ignore malformed legacy manifest
     }
 
-    fs.writeFileSync(
+    writeFileAtomicSync(
       paths.stashManifestPath,
-      JSON.stringify({ version: 1, entries: existingEntries } satisfies StashManifest, null, 2) + "\n",
-      "utf8"
+      JSON.stringify({ version: 1, entries: existingEntries } satisfies StashManifest, null, 2) + "\n"
     );
     try {
       fs.unlinkSync(paths.legacyStandbyManifestPath);
@@ -133,22 +152,73 @@ export function migrateLegacyStandby(paths: RuntimePaths): {
   return { migrated: true, movedEntries };
 }
 
-export function readStashManifest(paths: RuntimePaths): StashManifest {
-  migrateLegacyStandby(paths);
-  if (!fs.existsSync(paths.stashManifestPath)) {
-    return { version: 1, entries: [] };
-  }
+function readLegacyStandbyEntries(paths: RuntimePaths): StashEntry[] {
+  if (!fs.existsSync(paths.legacyStandbyManifestPath)) return [];
   try {
-    const parsed = JSON.parse(fs.readFileSync(paths.stashManifestPath, "utf8")) as StashManifest;
-    return { version: 1, entries: Array.isArray(parsed.entries) ? parsed.entries : [] };
+    const legacyParsed = JSON.parse(
+      fs.readFileSync(paths.legacyStandbyManifestPath, "utf8")
+    ) as { entries?: LegacyStandbyEntry[] };
+    return (legacyParsed.entries ?? []).map((old) => ({
+      name: old.name,
+      agent: old.agent,
+      kind: old.kind,
+      originalPath: old.originalPath,
+      ...(old.standbyPath || old.stashPath
+        ? { stashPath: rewriteLegacyPath(old.stashPath ?? old.standbyPath, paths) }
+        : {}),
+      ...(old.linkTarget ? { linkTarget: old.linkTarget } : {}),
+      stashedAt: old.stashedAt ?? old.disabledAt ?? new Date().toISOString(),
+    }));
   } catch {
-    return { version: 1, entries: [] };
+    return [];
   }
 }
 
+/**
+ * Reads the stash manifest. By default this preserves legacy behaviour
+ * (migrate + corrupt-backup). Read-only callers (scanner, dry-run) must pass
+ * `{ allowMigrate: false }` so listing/previewing never writes to disk;
+ * legacy entries are then merged in-memory (paths rewritten) so they stay visible.
+ */
+export function readStashManifest(
+  paths: RuntimePaths,
+  options?: { allowMigrate?: boolean; allowCorruptBackup?: boolean }
+): StashManifest {
+  const allowMigrate = options?.allowMigrate ?? true;
+  const allowCorruptBackup = options?.allowCorruptBackup ?? allowMigrate;
+  if (allowMigrate) {
+    migrateLegacyStandby(paths);
+  }
+
+  let entries: StashEntry[] = [];
+  if (fs.existsSync(paths.stashManifestPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(paths.stashManifestPath, "utf8")) as StashManifest;
+      entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+    } catch {
+      if (allowCorruptBackup) {
+        // Preserve the corrupt manifest before the next write silently replaces it
+        backupCorruptFile(paths.stashManifestPath);
+      }
+      entries = [];
+    }
+  }
+
+  if (!allowMigrate) {
+    const seen = new Set(entries.map((e) => `${e.agent}:${e.name}`));
+    for (const legacy of readLegacyStandbyEntries(paths)) {
+      const key = `${legacy.agent}:${legacy.name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push(legacy);
+    }
+  }
+
+  return { version: 1, entries };
+}
+
 export function writeStashManifest(paths: RuntimePaths, manifest: StashManifest): void {
-  fs.mkdirSync(paths.stateDir, { recursive: true });
-  fs.writeFileSync(paths.stashManifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+  writeFileAtomicSync(paths.stashManifestPath, JSON.stringify(manifest, null, 2) + "\n");
 }
 
 function isReparsePoint(p: string): boolean {
@@ -178,14 +248,17 @@ export function stashSkill(
   agents?: AgentId[],
   dryRun = false
 ): StashToggleResult[] {
-  const targetAgents = agents && agents.length > 0 ? agents : ALL_AGENTS;
-  const manifest = readStashManifest(paths);
+  assertValidSkillName(skillName);
+  refreshAgentRegistry(paths);
+  const targetAgents = agents && agents.length > 0 ? agents : getKnownAgentIds(paths);
+  const manifest = readStashManifest(paths, { allowMigrate: !dryRun });
   const results: StashToggleResult[] = [];
   let changed = false;
 
   for (const agent of targetAgents) {
     const agentRoot = paths.agentDirs[agent];
-    const activePath = path.join(agentRoot, skillName);
+    if (!agentRoot) continue;
+    const activePath = resolveContainedSkillPath(agentRoot, skillName);
 
     let exists = false;
     try {
@@ -249,7 +322,7 @@ export function stashSkill(
       });
     } else {
       const stashAgentDir = path.join(paths.stashDir, agent);
-      const stashPath = path.join(stashAgentDir, skillName);
+      const stashPath = resolveContainedSkillPath(stashAgentDir, skillName);
       if (fs.existsSync(stashPath)) {
         results.push({
           skill: skillName,
@@ -307,23 +380,28 @@ export function unstashSkill(
   agents?: AgentId[],
   dryRun = false
 ): StashToggleResult[] {
-  const manifest = readStashManifest(paths);
+  assertValidSkillName(skillName);
+  const manifest = readStashManifest(paths, { allowMigrate: !dryRun });
   const matching = manifest.entries.filter(
     (e) => e.name === skillName && (!agents || agents.length === 0 || agents.includes(e.agent))
   );
 
+  refreshAgentRegistry(paths);
   // Also detect orphaned folders sitting directly in stash/<agent>/<skillName> without manifest entries
   const seenAgents = new Set(matching.map((e) => e.agent));
-  const checkAgents = agents && agents.length > 0 ? agents : ALL_AGENTS;
+  const checkAgents = agents && agents.length > 0 ? agents : getKnownAgentIds(paths);
   for (const agent of checkAgents) {
     if (seenAgents.has(agent)) continue;
-    const candidate = path.join(paths.stashDir, agent, skillName);
+    const agentRoot = paths.agentDirs[agent];
+    if (!agentRoot) continue;
+    const originalPath = resolveContainedSkillPath(agentRoot, skillName);
+    const candidate = resolveContainedSkillPath(path.join(paths.stashDir, agent), skillName);
     if (fs.existsSync(candidate)) {
       matching.push({
         name: skillName,
         agent,
         kind: "dir",
-        originalPath: path.join(paths.agentDirs[agent], skillName),
+        originalPath,
         stashPath: candidate,
         stashedAt: "",
       });
@@ -350,22 +428,38 @@ export function unstashSkill(
 
   const results: StashToggleResult[] = [];
   const restoredKeys = new Set<string>();
+  const staleKeys = new Set<string>();
 
   for (const entry of ordered) {
+    const entryKey = `${entry.agent}:${entry.name}`;
+    const agentRoot = paths.agentDirs[entry.agent];
+    if (!agentRoot) {
+      results.push({
+        skill: skillName,
+        agent: entry.agent,
+        action: "skipped",
+        detail: `Unknown agent directory for: ${entry.agent}`,
+      });
+      continue;
+    }
+    const originalPath = resolveContainedSkillPath(agentRoot, skillName);
     let alreadyActive = false;
     try {
-      fs.lstatSync(entry.originalPath);
+      fs.lstatSync(originalPath);
       alreadyActive = true;
     } catch {
       alreadyActive = false;
     }
 
     if (alreadyActive) {
+      // Self-heal stale manifest records left behind after a manual restore
+      const isStale = entry.kind === "link" || !entry.stashPath || !fs.existsSync(entry.stashPath);
+      if (isStale) staleKeys.add(entryKey);
       results.push({
         skill: skillName,
         agent: entry.agent,
         action: "skipped",
-        detail: `Active entry already exists at ${entry.originalPath}`,
+        detail: `Active entry already exists at ${originalPath}`,
       });
       continue;
     }
@@ -385,13 +479,13 @@ export function unstashSkill(
           skill: skillName,
           agent: entry.agent,
           action: "unstashed",
-          detail: `[DRY-RUN] Recreate Junction ${entry.originalPath} -> ${entry.linkTarget}`,
+          detail: `[DRY-RUN] Recreate Junction ${originalPath} -> ${entry.linkTarget}`,
         });
         continue;
       }
-      fs.mkdirSync(path.dirname(entry.originalPath), { recursive: true });
-      fs.symlinkSync(entry.linkTarget, entry.originalPath, "junction");
-      restoredKeys.add(`${entry.agent}:${entry.name}`);
+      fs.mkdirSync(path.dirname(originalPath), { recursive: true });
+      fs.symlinkSync(entry.linkTarget, originalPath, "junction");
+      restoredKeys.add(entryKey);
       results.push({
         skill: skillName,
         agent: entry.agent,
@@ -399,7 +493,7 @@ export function unstashSkill(
         detail: `Restored Junction (${entry.agent}) -> ${entry.linkTarget}`,
       });
     } else {
-      if (!entry.stashPath || !fs.existsSync(entry.stashPath)) {
+      if (!entry.stashPath || !fs.existsSync(entry.stashPath) || !isPathInside(paths.stashDir, entry.stashPath)) {
         results.push({
           skill: skillName,
           agent: entry.agent,
@@ -413,24 +507,26 @@ export function unstashSkill(
           skill: skillName,
           agent: entry.agent,
           action: "unstashed",
-          detail: `[DRY-RUN] Restore ${entry.stashPath} -> ${entry.originalPath}`,
+          detail: `[DRY-RUN] Restore ${entry.stashPath} -> ${originalPath}`,
         });
         continue;
       }
-      fs.mkdirSync(path.dirname(entry.originalPath), { recursive: true });
-      fs.renameSync(entry.stashPath, entry.originalPath);
-      restoredKeys.add(`${entry.agent}:${entry.name}`);
+      fs.mkdirSync(path.dirname(originalPath), { recursive: true });
+      fs.renameSync(entry.stashPath, originalPath);
+      restoredKeys.add(entryKey);
       results.push({
         skill: skillName,
         agent: entry.agent,
         action: "unstashed",
-        detail: `Restored (${entry.agent}) -> ${entry.originalPath}`,
+        detail: `Restored (${entry.agent}) -> ${originalPath}`,
       });
     }
   }
 
-  if (restoredKeys.size > 0 && !dryRun) {
-    manifest.entries = manifest.entries.filter((e) => !restoredKeys.has(`${e.agent}:${e.name}`));
+  if (!dryRun && (restoredKeys.size > 0 || staleKeys.size > 0)) {
+    manifest.entries = manifest.entries.filter(
+      (e) => !restoredKeys.has(`${e.agent}:${e.name}`) && !staleKeys.has(`${e.agent}:${e.name}`)
+    );
     writeStashManifest(paths, manifest);
   }
   return results;

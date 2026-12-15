@@ -1,4 +1,50 @@
-export type AgentId = "agents" | "claude" | "codex" | "gemini";
+export type BuiltInAgentId =
+  | "agents"
+  | "claude"
+  | "codex"
+  | "gemini"
+  | "cursor"
+  | "windsurf"
+  | "opencode"
+  | "copilot"
+  | "openclaw"
+  | "cline"
+  | "roo"
+  | "kiro";
+
+export type AgentId = string;
+
+export type AgentDetectionSignal =
+  | "skills-dir"
+  | "home-dir"
+  | "cli-bin"
+  | "custom-config";
+
+export interface CustomAgentConfig {
+  id: string;
+  label: string;
+  skillsDir: string;
+  color?: string;
+}
+
+export interface UserConfig {
+  version: 1;
+  customAgents?: CustomAgentConfig[];
+}
+
+export interface DetectedAgent {
+  id: AgentId;
+  label: string;
+  color: string;
+  skillsDir: string;
+  detected: boolean;
+  signals: AgentDetectionSignal[];
+  cliFound?: string;
+  sharedUniversal?: boolean;
+  custom?: boolean;
+  activeCount: number;
+  stashedCount: number;
+}
 
 export type OwnerCategory =
   | "npx-skills"
@@ -260,12 +306,15 @@ export interface SnapshotRecord {
   createdAt: string;
   snapshotPath: string;
   originalPath?: string;
-  reason: "pre-update" | "pre-rollback" | "legacy";
+  reason: "pre-update" | "pre-rollback" | "pre-doctor-fix" | "legacy";
   repo?: string;
   fromVersion?: string;
   toVersion?: string;
   contentHash?: string;
   fileCount: number;
+  copyIndex?: number;
+  totalCopies?: number;
+  copyLabel?: string;
 }
 
 export interface RollbackResult {
@@ -275,6 +324,10 @@ export interface RollbackResult {
   targetPath?: string;
   safetySnapshotId?: string;
   filesRestored: number;
+  filesRemoved?: number;
+  removedFiles?: string[];
+  copyLabel?: string;
+  sameBatchSnapshotIds?: string[];
   preservedConfigs: string[];
   message: string;
 }
@@ -363,6 +416,7 @@ export interface InstallApplyResult {
 export interface ScanReport {
   scannedAt: string;
   telemetryUpdatedAt?: string | null;
+  agents: DetectedAgent[];
   summary: {
     totalUnique: number;
     activeUnique: number;

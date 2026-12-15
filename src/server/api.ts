@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentId, UpdateChannel, UserSourceBinding } from "../types.js";
 import { previewSkillUpdate } from "../core/diff-preview.js";
 import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
-import { fixSafeLintDefect } from "../core/doctor.js";
+import { fixSafeLintDefectWithSnapshot } from "../core/doctor.js";
 import { computeSkillContentHash } from "../core/hash.js";
 import {
   installSkillFromGitHub,
@@ -14,7 +14,8 @@ import {
 } from "../core/installer.js";
 import type { RuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
-import { listSnapshots, rollbackSkillSnapshot } from "../core/snapshots.js";
+import { isValidSkillName } from "../core/skill-name.js";
+import { listSnapshots, planRollback, rollbackSkillSnapshot } from "../core/snapshots.js";
 import {
   bindUserSource,
   getUserBinding,
@@ -38,21 +39,120 @@ const MIME: Record<string, string> = {
   ".svg": "image/svg+xml",
 };
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
+
+function validatePostRequest(req: http.IncomingMessage, port: number): void {
+  const host = String(req.headers.host ?? "").trim().toLowerCase();
+  const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
+  if (!allowedHosts.includes(host)) {
+    throw new HttpError(403, "非法 Host 请求头（仅允许本机地址）");
+  }
+
+  const contentType = String(req.headers["content-type"] ?? "").trim().toLowerCase();
+  if (!contentType.startsWith("application/json")) {
+    throw new HttpError(415, "Content-Type 必须为 application/json");
+  }
+
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    const allowedOrigins = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
+    const normalizedOrigin = typeof origin === "string" ? origin.trim().toLowerCase() : "";
+    if (!allowedOrigins.includes(normalizedOrigin)) {
+      throw new HttpError(403, "非法 Origin（仅允许本机同源请求）");
+    }
+  }
+
+  const secFetchSite = req.headers["sec-fetch-site"];
+  if (secFetchSite !== undefined) {
+    const raw = Array.isArray(secFetchSite) ? secFetchSite[0] : secFetchSite;
+    const normalized = String(raw).trim().toLowerCase();
+    if (normalized !== "same-origin" && normalized !== "none") {
+      throw new HttpError(403, "拒绝跨站请求（Sec-Fetch-Site 校验失败）");
+    }
+  }
+}
+
+function parseSkillNames(body: Record<string, unknown>): string[] {
+  if (!Array.isArray(body.names)) {
+    throw new HttpError(400, "names 必须为技能名称字符串数组");
+  }
+  const names: string[] = [];
+  for (const raw of body.names) {
+    if (typeof raw !== "string" || raw !== raw.trim() || !isValidSkillName(raw)) {
+      throw new HttpError(400, `非法技能名称：${String(raw)}`);
+    }
+    names.push(raw);
+  }
+  return names;
+}
+
+function parseAgentIds(body: Record<string, unknown>): AgentId[] | undefined {
+  if (body.agents === undefined) return undefined;
+  if (!Array.isArray(body.agents)) {
+    throw new HttpError(400, "agents 必须为 Agent ID 字符串数组");
+  }
+  for (const raw of body.agents) {
+    if (typeof raw !== "string" || !raw.trim()) {
+      throw new HttpError(400, `非法 Agent ID：${String(raw)}`);
+    }
+  }
+  return body.agents as AgentId[];
+}
+
+async function readJsonBody(
+  req: http.IncomingMessage,
+  maxBytes = MAX_JSON_BODY_BYTES
+): Promise<Record<string, unknown>> {
+  const contentLength = Number(req.headers["content-length"]);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new HttpError(413, `请求体过大（上限 ${Math.floor(maxBytes / 1024 / 1024)}MB）`);
+  }
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new HttpError(413, `请求体过大（上限 ${Math.floor(maxBytes / 1024 / 1024)}MB）`);
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {};
-  return JSON.parse(raw) as Record<string, unknown>;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, "请求体不是合法 JSON");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new HttpError(400, "请求体必须为 JSON 对象");
+  }
+  return parsed as Record<string, unknown>;
 }
+
+const SECURITY_HEADERS = {
+  "Content-Security-Policy":
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+} as const;
 
 function sendJson(res: http.ServerResponse, code: number, data: unknown): void {
   const body = JSON.stringify(data);
   res.writeHead(code, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
+    ...SECURITY_HEADERS,
   });
   res.end(body);
 }
@@ -61,16 +161,31 @@ export async function startWebServer(
   paths: RuntimePaths,
   port = 4789
 ): Promise<{ server: http.Server; url: string }> {
+  let actualPort = port;
   const server = http.createServer(async (req, res) => {
     try {
-      const reqUrl = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+      const reqUrl = new URL(req.url ?? "/", `http://127.0.0.1:${actualPort}`);
       const pathname = reqUrl.pathname;
       const method = req.method ?? "GET";
+
+      if (method === "POST" && pathname.startsWith("/api/")) {
+        validatePostRequest(req, actualPort);
+      }
 
       // REST API
       if (pathname === "/api/scan" && method === "GET") {
         const report = scanWorkspace(paths);
-        sendJson(res, 200, report);
+        sendJson(res, 200, { ok: true, report });
+        return;
+      }
+
+      if (pathname === "/api/agents" && method === "GET") {
+        const report = scanWorkspace(paths);
+        sendJson(res, 200, {
+          ok: true,
+          agents: report.agents,
+          configPath: paths.configPath,
+        });
         return;
       }
 
@@ -96,8 +211,8 @@ export async function startWebServer(
 
       if ((pathname === "/api/stash" || pathname === "/api/disable") && method === "POST") {
         const body = await readJsonBody(req);
-        const names = Array.isArray(body.names) ? (body.names as string[]) : [];
-        const agents = Array.isArray(body.agents) ? (body.agents as AgentId[]) : undefined;
+        const names = parseSkillNames(body);
+        const agents = parseAgentIds(body);
         const results = names.flatMap((n) => stashSkill(paths, n, agents, false));
         sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
         return;
@@ -105,8 +220,8 @@ export async function startWebServer(
 
       if ((pathname === "/api/unstash" || pathname === "/api/enable") && method === "POST") {
         const body = await readJsonBody(req);
-        const names = Array.isArray(body.names) ? (body.names as string[]) : [];
-        const agents = Array.isArray(body.agents) ? (body.agents as AgentId[]) : undefined;
+        const names = parseSkillNames(body);
+        const agents = parseAgentIds(body);
         const results = names.flatMap((n) => unstashSkill(paths, n, agents, false));
         sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
         return;
@@ -422,6 +537,10 @@ export async function startWebServer(
 
       if (pathname === "/api/doctor-fix" && method === "POST") {
         const body = await readJsonBody(req);
+        if (body.confirmed !== true) {
+          sendJson(res, 400, { ok: false, error: "Doctor 修复会直接修改技能文件，需要先确认（confirmed:true）。" });
+          return;
+        }
         const report = scanWorkspace(paths);
 
         const resolveDefectDirs = (skillName: string, kind: "utf8-bom" | "skill-md-casing"): string[] => {
@@ -467,10 +586,10 @@ export async function startWebServer(
               continue;
             }
             try {
-              const resFix = fixSafeLintDefect(dirs, kind);
+              const resFix = fixSafeLintDefectWithSnapshot(paths, name, dirs, kind);
               if (resFix.fixedCount > 0) {
                 fixedCount += resFix.fixedCount;
-                details.push(`${name}: ${resFix.message}`);
+                details.push(`${name}: ${resFix.message}（快照 ${resFix.snapshotIds.join(", ")}）`);
               } else {
                 skippedCount++;
               }
@@ -513,7 +632,7 @@ export async function startWebServer(
           return;
         }
         const dirs = resolveDefectDirs(name, kind);
-        const resFix = fixSafeLintDefect(dirs, kind);
+        const resFix = fixSafeLintDefectWithSnapshot(paths, name, dirs, kind);
         sendJson(res, 200, { ok: true, ...resFix, report: scanWorkspace(paths) });
         return;
       }
@@ -530,6 +649,11 @@ export async function startWebServer(
         const currentSkill = targetSnap
           ? reportBefore.skills.find((s) => s.name === targetSnap.skill)
           : undefined;
+        if (body.planOnly || body.dryRun) {
+          const plan = planRollback(paths, snapshotId, currentSkill);
+          sendJson(res, plan.found && plan.targetDir ? 200 : 400, { ok: plan.found && Boolean(plan.targetDir), plan });
+          return;
+        }
         const result = rollbackSkillSnapshot(paths, snapshotId, currentSkill);
         if (!result.restored) {
           sendJson(res, 400, { ok: false, error: result.message, result });
@@ -548,14 +672,33 @@ export async function startWebServer(
         const body = await readJsonBody(req);
         const names = Array.isArray(body.names) ? (body.names as string[]) : [];
         const force = Boolean(body.force);
+        const riskAcknowledged = Boolean(body.riskAcknowledged || body.acknowledgedRisks || body.yes);
         const report = scanWorkspace(paths);
         const results = [];
+        const missing: string[] = [];
         for (const name of names) {
           const sk = report.skills.find((s) => s.name === name);
-          if (!sk) continue;
-          results.push(await applySkillUpdate(sk, paths, { force }));
+          if (!sk) {
+            missing.push(name);
+            continue;
+          }
+          try {
+            results.push(await applySkillUpdate(sk, paths, { force, riskAcknowledged }));
+          } catch (err) {
+            results.push({
+              skill: name,
+              updated: false,
+              snapshotPaths: [],
+              copiesUpdated: 0,
+              filesWritten: 0,
+              filesDeleted: 0,
+              preservedConfigs: [],
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
         }
-        sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
+        const allOk = missing.length === 0 && results.every((r) => r.updated || r.copiesUpdated === 0);
+        sendJson(res, 200, { ok: missing.length === 0, results, missing, allOk, report: scanWorkspace(paths) });
         return;
       }
 
@@ -569,19 +712,39 @@ export async function startWebServer(
 
       // Static web workbench assets
       const fileRel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
-      const safePath = path.resolve(WEB_DIR, fileRel);
-      if (!safePath.startsWith(WEB_DIR) || !fs.existsSync(safePath)) {
+      const webRoot = path.resolve(WEB_DIR);
+      const safePath = path.resolve(webRoot, fileRel);
+      const webPrefix = webRoot.endsWith(path.sep) ? webRoot : webRoot + path.sep;
+      const inWebDir =
+        process.platform === "win32"
+          ? safePath.toLowerCase() === webRoot.toLowerCase() ||
+            safePath.toLowerCase().startsWith(webPrefix.toLowerCase())
+          : safePath === webRoot || safePath.startsWith(webPrefix);
+      if (!inWebDir || !fs.existsSync(safePath) || !fs.statSync(safePath).isFile()) {
         res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Not Found");
         return;
       }
       const ext = path.extname(safePath);
+      const stat = fs.statSync(safePath);
+      const etag = `"${stat.size.toString(36)}-${Math.floor(stat.mtimeMs).toString(36)}"`;
+      if (String(req.headers["if-none-match"] ?? "") === etag) {
+        res.writeHead(304, { ETag: etag, "Cache-Control": "private, max-age=0, must-revalidate", ...SECURITY_HEADERS });
+        res.end();
+        return;
+      }
       res.writeHead(200, {
         "Content-Type": MIME[ext] ?? "application/octet-stream",
-        "Cache-Control": "no-store",
+        "Cache-Control": "private, max-age=0, must-revalidate",
+        ETag: etag,
+        ...SECURITY_HEADERS,
       });
       res.end(fs.readFileSync(safePath));
     } catch (err) {
+      if (err instanceof HttpError) {
+        sendJson(res, err.status, { ok: false, error: err.message });
+        return;
+      }
       sendJson(res, 500, {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
@@ -595,6 +758,6 @@ export async function startWebServer(
   });
 
   const addr = server.address();
-  const actualPort = typeof addr === "object" && addr ? addr.port : port;
+  actualPort = typeof addr === "object" && addr ? addr.port : port;
   return { server, url: `http://127.0.0.1:${actualPort}` };
 }

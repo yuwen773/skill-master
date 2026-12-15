@@ -6,6 +6,9 @@ import { computeSkillContentHash, isPreservedLocalConfig, walkSkillFiles } from 
 import type { RuntimePaths } from "./paths.js";
 import { createSkillSnapshot } from "./snapshots.js";
 import { readUserRegistry, writeUserRegistry } from "./sources.js";
+import { encodeGithubPath, pruneEmptySubdirs, resolveContainedRemotePath } from "./remote-path.js";
+import { SKILL_MASTER_VERSION } from "../version.js";
+import { writeFileAtomicSync } from "./atomic-write.js";
 
 interface GitHubTreeItem {
   path: string;
@@ -166,7 +169,7 @@ export function getGitHubToken(): string | undefined {
 export function ghHeaders(token?: string): Record<string, string> {
   const h: Record<string, string> = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "skill-master/0.1.0",
+    "User-Agent": `skill-master/${SKILL_MASTER_VERSION}`,
   };
   if (token) h.Authorization = `Bearer ${token}`;
   return h;
@@ -183,7 +186,7 @@ async function fetchLatestStableRelease(
   repo: string,
   headers: Record<string, string>
 ): Promise<GitHubRelease | null> {
-  const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=10`, { headers });
+  const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=10`, { headers, signal: AbortSignal.timeout(15000) });
   if (!res.ok) return null;
   const releases = (await res.json()) as GitHubRelease[];
   const stable = releases.find((r) => !r.draft && !r.prerelease && Boolean(r.tag_name));
@@ -219,7 +222,7 @@ export async function fetchRepoTree(
 
   const commitRes = await fetch(
     `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(ref)}`,
-    { headers }
+    { headers, signal: AbortSignal.timeout(15000) }
   );
   if (!commitRes.ok) {
     throw new Error(`GitHub API ${commitRes.status} for ${repo}@${ref} (${commitRes.statusText})`);
@@ -232,7 +235,7 @@ export async function fetchRepoTree(
   const rootTreeSha = commitJson.commit.tree.sha;
   const treeRes = await fetch(
     `https://api.github.com/repos/${repo}/git/trees/${rootTreeSha}?recursive=1`,
-    { headers }
+    { headers, signal: AbortSignal.timeout(15000) }
   );
   if (!treeRes.ok) {
     throw new Error(`GitHub Tree API ${treeRes.status} for ${repo}@${ref}`);
@@ -477,8 +480,12 @@ export interface ApplyUpdateResult {
   snapshotPaths: string[];
   copiesUpdated: number;
   filesWritten: number;
+  filesDeleted?: number;
   preservedConfigs: string[];
   remoteVersion?: string;
+  riskHigh?: number;
+  newScriptsCount?: number;
+  blockedByRisk?: boolean;
   message: string;
 }
 
@@ -492,7 +499,7 @@ export interface ApplyUpdateResult {
 export async function applySkillUpdate(
   skill: UnifiedSkill,
   paths: RuntimePaths,
-  options?: { force?: boolean; dryRun?: boolean }
+  options?: { force?: boolean; dryRun?: boolean; riskAcknowledged?: boolean }
 ): Promise<ApplyUpdateResult> {
   const realPaths = Array.from(
     new Set(skill.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p)))
@@ -600,37 +607,94 @@ export async function applySkillUpdate(
     };
   }
 
+  // Validate remote paths up front (same containment gate as installer)
+  const validatedBlobs: Array<{ blob: (typeof matchedBlobs)[number]; relPath: string }> = [];
+  for (const blob of matchedBlobs) {
+    const rawRel = prefix ? blob.path.slice(prefix.length) : blob.path;
+    if (!rawRel) continue;
+    const dest = resolveContainedRemotePath(realPaths[0], rawRel);
+    const relPath = path.relative(path.resolve(realPaths[0]), dest).split(path.sep).join("/");
+    if (isPreservedLocalConfig(relPath)) continue;
+    validatedBlobs.push({ blob, relPath });
+  }
+  const remoteRelSet = new Set(validatedBlobs.map((v) => v.relPath));
+
   if (options?.dryRun) {
+    let wouldDelete = 0;
+    try {
+      for (const [rel] of walkSkillFiles(realPaths[0], { includeNoise: false })) {
+        if (!isPreservedLocalConfig(rel) && !remoteRelSet.has(rel)) wouldDelete++;
+      }
+    } catch {
+      wouldDelete = 0;
+    }
     return {
       skill: skill.name,
       updated: false,
       snapshotPaths: [],
       copiesUpdated: realPaths.length,
-      filesWritten: matchedBlobs.length,
+      filesWritten: validatedBlobs.length,
+      filesDeleted: wouldDelete,
       preservedConfigs: [],
       remoteVersion: tree.versionTag,
-      message: `[DRY-RUN] Would snapshot & sync ${matchedBlobs.length} files to ${realPaths.length} copy(s) from ${skill.source.repo}@${tree.versionTag ?? tree.commitSha.slice(0, 7)}`,
+      message: `[DRY-RUN] Would snapshot & sync ${validatedBlobs.length} files (delete ${wouldDelete} removed) to ${realPaths.length} copy(s) from ${skill.source.repo}@${tree.versionTag ?? tree.commitSha.slice(0, 7)}. Nothing written.`,
     };
   }
 
   // Download blobs once into memory
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   const downloaded: Array<{ relPath: string; buf: Buffer }> = [];
-  for (const blob of matchedBlobs) {
-    const relPath = prefix ? blob.path.slice(prefix.length) : blob.path;
-    if (!relPath || isPreservedLocalConfig(relPath)) continue;
-    const rawUrl = `https://raw.githubusercontent.com/${skill.source.repo}/${tree.commitSha}/${blob.path}`;
-    const res = await fetch(rawUrl, { headers });
+  for (const { blob, relPath } of validatedBlobs) {
+    const rawUrl = `https://raw.githubusercontent.com/${skill.source.repo}/${tree.commitSha}/${encodeGithubPath(blob.path)}`;
+    const res = await fetch(rawUrl, { headers, signal: AbortSignal.timeout(12000) });
     if (!res.ok) {
       throw new Error(`Failed downloading ${blob.path}: HTTP ${res.status}`);
     }
     downloaded.push({ relPath, buf: Buffer.from(await res.arrayBuffer()) });
   }
 
+  // Incremental risk gate: HIGH findings or newly added production scripts require
+  // explicit acknowledgement (CLI --yes / Web diff confirmation) before any write.
+  {
+    const { buildUpdateDiffFromMaps } = await import("./diff-preview.js");
+    const localMap = new Map<string, Buffer>();
+    for (const [rel, full] of walkSkillFiles(realPaths[0], { includeNoise: false })) {
+      if (isPreservedLocalConfig(rel)) continue;
+      try {
+        localMap.set(rel, fs.readFileSync(full));
+      } catch {
+        // skip unreadable
+      }
+    }
+    const remoteMap = new Map(downloaded.map((d) => [d.relPath, d.buf] as const));
+    const { files, risks } = buildUpdateDiffFromMaps(localMap, remoteMap);
+    const riskHigh = risks.filter((r) => r.severity === "HIGH").length;
+    const newScriptRisk = risks.some((r) => r.category === "new-script-file");
+    const newScriptsCount = files.filter((f) => f.status === "added" && f.isScript).length;
+    if ((riskHigh > 0 || newScriptRisk) && !options?.riskAcknowledged) {
+      const topRisk = risks[0];
+      return {
+        skill: skill.name,
+        updated: false,
+        snapshotPaths: [],
+        copiesUpdated: 0,
+        filesWritten: 0,
+        filesDeleted: 0,
+        preservedConfigs: [],
+        remoteVersion: tree.versionTag,
+        riskHigh,
+        newScriptsCount,
+        blockedByRisk: true,
+        message: `[BLOCKED] 风险门禁：${skill.name} 的更新含 HIGH 风险 ${riskHigh} 项、新增脚本风险 ${newScriptRisk ? "有" : "无"}${topRisk ? `（最高：${topRisk.summary} @ ${topRisk.file}）` : ""}。请先查看 Diff（sm diff ${skill.name}），确认后再用 --yes 或在 Web Diff 弹窗勾选确认。`,
+      };
+    }
+  }
+
   // Snapshot and write cleanly across ALL physical copies
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const snapshotPaths: string[] = [];
   const allPreserved = new Set<string>();
+  let totalDeleted = 0;
 
   for (let idx = 0; idx < realPaths.length; idx++) {
     const targetDir = realPaths[idx];
@@ -656,8 +720,21 @@ export async function applySkillUpdate(
       }
     }
 
+    // True sync: delete upstream-removed files (preserved local configs exempt)
+    for (const [rel, full] of existingFiles) {
+      if (isPreservedLocalConfig(rel)) continue;
+      if (remoteRelSet.has(rel)) continue;
+      try {
+        fs.rmSync(full, { force: true });
+        totalDeleted++;
+      } catch {
+        // best-effort cleanup of stale files
+      }
+    }
+    pruneEmptySubdirs(targetDir);
+
     for (const item of downloaded) {
-      const destFile = path.join(targetDir, item.relPath);
+      const destFile = resolveContainedRemotePath(targetDir, item.relPath);
       fs.mkdirSync(path.dirname(destFile), { recursive: true });
       fs.writeFileSync(destFile, item.buf);
     }
@@ -694,7 +771,7 @@ export async function applySkillUpdate(
       if (lock.skills?.[skill.name]) {
         lock.skills[skill.name].skillFolderHash = remoteTreeSha;
         lock.skills[skill.name].updatedAt = new Date().toISOString();
-        fs.writeFileSync(paths.skillLockPath, JSON.stringify(lock, null, 2) + "\n", "utf8");
+        writeFileAtomicSync(paths.skillLockPath, JSON.stringify(lock, null, 2) + "\n");
       }
     } catch {
       // Non-fatal
@@ -708,8 +785,9 @@ export async function applySkillUpdate(
     snapshotPaths,
     copiesUpdated: realPaths.length,
     filesWritten: downloaded.length,
+    filesDeleted: totalDeleted,
     preservedConfigs: Array.from(allPreserved),
     remoteVersion: tree.versionTag,
-    message: `Updated ${skill.name} (${downloaded.length} files, ${realPaths.length} copy/copies) to ${skill.source.repo}@${label}`,
+    message: `Updated ${skill.name} (${downloaded.length} files written, ${totalDeleted} removed, ${realPaths.length} copy/copies) to ${skill.source.repo}@${label}`,
   };
 }

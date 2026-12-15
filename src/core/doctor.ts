@@ -8,8 +8,10 @@ import type {
   RuntimeDefect,
   SkillInstance,
 } from "../types.js";
-import { isNoisePath, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
+import { computeSkillContentHash, isNoisePath, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
 import type { RuntimePaths } from "./paths.js";
+import { createSkillSnapshot } from "./snapshots.js";
+import { readUserRegistry, writeUserRegistry } from "./sources.js";
 
 const cliCache = new Map<string, boolean>();
 
@@ -561,4 +563,60 @@ export function fixSafeLintDefect(
           ? conflicts[0]
           : "未发现需要修复的文件（可能已修复）。",
   };
+}
+
+export interface SafeFixResult {
+  fixedCount: number;
+  conflicts: string[];
+  message: string;
+  snapshotIds: string[];
+  refreshedBindings: string[];
+}
+
+/**
+ * Safe wrapper around fixSafeLintDefect:
+ * 1. Snapshot every affected skill directory first (pre-doctor-fix, rollback-able)
+ * 2. Apply the lint fix
+ * 3. Recompute baseContentHash for any user binding touched, so the fix does not
+ *    make the next update check falsely report "locally modified".
+ */
+export function fixSafeLintDefectWithSnapshot(
+  paths: RuntimePaths,
+  skillName: string,
+  realPaths: string[],
+  kind: "utf8-bom" | "skill-md-casing"
+): SafeFixResult {
+  const dirs = Array.from(new Set(realPaths.filter((p) => Boolean(p) && fs.existsSync(p))));
+  const snapshotIds: string[] = [];
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  dirs.forEach((dir, idx) => {
+    const snap = createSkillSnapshot(paths, {
+      skill: skillName,
+      sourceDir: dir,
+      stamp,
+      copyIndex: idx,
+      totalCopies: dirs.length,
+      reason: "pre-doctor-fix",
+    });
+    snapshotIds.push(snap.id);
+  });
+
+  const res = fixSafeLintDefect(dirs, kind);
+
+  const refreshedBindings: string[] = [];
+  if (res.fixedCount > 0) {
+    const reg = readUserRegistry(paths);
+    const binding = reg.bindings[skillName];
+    if (binding) {
+      const firstDir = dirs[0];
+      if (firstDir) {
+        binding.baseContentHash = computeSkillContentHash(firstDir);
+        binding.updatedAt = new Date().toISOString();
+        writeUserRegistry(paths, reg);
+        refreshedBindings.push(skillName);
+      }
+    }
+  }
+
+  return { ...res, snapshotIds, refreshedBindings };
 }

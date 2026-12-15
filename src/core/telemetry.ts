@@ -3,6 +3,7 @@ import path from "node:path";
 import readline from "node:readline";
 import type { AgentId, DailyUsageBucket, SkillUsageStat, TelemetrySummary } from "../types.js";
 import type { RuntimePaths } from "./paths.js";
+import { writeFileAtomicSync } from "./atomic-write.js";
 
 interface FileTelemetryRecord {
   agent: AgentId;
@@ -418,8 +419,7 @@ export async function refreshLocalTelemetry(
     files: nextFiles,
   };
 
-  fs.mkdirSync(paths.stateDir, { recursive: true });
-  fs.writeFileSync(paths.telemetryCachePath, JSON.stringify(cacheObj) + "\n", "utf8");
+  writeFileAtomicSync(paths.telemetryCachePath, JSON.stringify(cacheObj) + "\n");
 
   const agg = aggregateTelemetryFromCache(cacheObj, windowDays, nowMs);
   return {

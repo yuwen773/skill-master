@@ -9,6 +9,7 @@ import type {
 } from "../types.js";
 import { computeSkillContentHash, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
 import { fetchRepoTree, getGitHubToken } from "./updater.js";
+import { encodeGithubPath, resolveContainedRemotePath } from "./remote-path.js";
 
 const SCRIPT_EXTENSIONS = new Set([
   ".sh",
@@ -553,15 +554,21 @@ export async function previewSkillUpdate(skill: UnifiedSkill): Promise<UpdateDif
   // Download remote blobs concurrently (max 6 in-flight)
   const remoteFiles = new Map<string, Buffer>();
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+  const previewRoot = path.resolve(path.sep, "__skill_preview_root__");
   const queue = matchedBlobs
     .map((b) => ({ blob: b, rel: prefix ? b.path.slice(prefix.length) : b.path }))
-    .filter((x) => Boolean(x.rel) && !isPreservedLocalConfig(x.rel));
+    .filter((x) => Boolean(x.rel))
+    .map((x) => {
+      const dest = resolveContainedRemotePath(previewRoot, x.rel);
+      return { blob: x.blob, rel: path.relative(previewRoot, dest).split(path.sep).join("/") };
+    })
+    .filter((x) => !isPreservedLocalConfig(x.rel));
 
   let cursor = 0;
   async function worker() {
     while (cursor < queue.length) {
       const item = queue[cursor++];
-      const rawUrl = `https://raw.githubusercontent.com/${skill.source.repo}/${tree.commitSha}/${item.blob.path}`;
+      const rawUrl = `https://raw.githubusercontent.com/${skill.source.repo}/${tree.commitSha}/${encodeGithubPath(item.blob.path)}`;
       const res = await fetch(rawUrl, { headers, signal: AbortSignal.timeout(12000) });
       if (!res.ok) {
         throw new Error(`下载远端文件失败 ${item.blob.path}: HTTP ${res.status}`);

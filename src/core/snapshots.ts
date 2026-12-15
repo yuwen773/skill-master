@@ -11,11 +11,13 @@ export interface SnapshotMetaFile {
   skill: string;
   createdAt: string;
   originalPath?: string;
-  reason: "pre-update" | "pre-rollback";
+  reason: "pre-update" | "pre-rollback" | "pre-doctor-fix";
   repo?: string;
   fromVersion?: string;
   toVersion?: string;
   contentHash?: string;
+  copyIndex?: number;
+  totalCopies?: number;
 }
 
 export function copyDirRecursiveSync(src: string, dst: string): number {
@@ -69,7 +71,7 @@ export function createSkillSnapshot(
     stamp?: string;
     copyIndex?: number;
     totalCopies?: number;
-    reason: "pre-update" | "pre-rollback";
+    reason: "pre-update" | "pre-rollback" | "pre-doctor-fix";
     repo?: string;
     fromVersion?: string;
     toVersion?: string;
@@ -97,6 +99,8 @@ export function createSkillSnapshot(
     fromVersion: opts.fromVersion,
     toVersion: opts.toVersion,
     contentHash,
+    copyIndex: opts.copyIndex,
+    totalCopies: opts.totalCopies,
   };
   fs.writeFileSync(`${snapshotPath}.meta.json`, JSON.stringify(meta, null, 2) + "\n", "utf8");
 
@@ -176,12 +180,138 @@ export function listSnapshots(paths: RuntimePaths, skillFilter?: string): Snapsh
         toVersion: meta?.toVersion,
         contentHash: meta?.contentHash,
         fileCount: countFilesInDir(snapshotPath),
+        copyIndex: meta?.copyIndex,
+        totalCopies: meta?.totalCopies,
       });
     }
   }
 
   records.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+
+  // Annotate copy position within the same stamp+skill batch (multi-copy skills snapshot each copy)
+  const batches = new Map<string, SnapshotRecord[]>();
+  for (const r of records) {
+    const key = `${r.stamp}::${r.skill}`;
+    const arr = batches.get(key) ?? [];
+    arr.push(r);
+    batches.set(key, arr);
+  }
+  for (const batch of batches.values()) {
+    if (batch.length <= 1) {
+      if (batch[0]) {
+        batch[0].totalCopies = batch[0].totalCopies ?? 1;
+        batch[0].copyIndex = batch[0].copyIndex ?? 0;
+      }
+      continue;
+    }
+    const ordered = [...batch].sort((a, b) => a.id.localeCompare(b.id));
+    ordered.forEach((rec, idx) => {
+      rec.copyIndex = rec.copyIndex ?? idx;
+      rec.totalCopies = batch.length;
+      rec.copyLabel = `副本 ${rec.copyIndex + 1}/${batch.length}`;
+    });
+  }
   return records;
+}
+
+export interface RollbackPlan {
+  snapshotId: string;
+  found: boolean;
+  skill: string;
+  snapshot?: SnapshotRecord;
+  targetDir?: string;
+  filesToRemove: string[];
+  filesToRestore: number;
+  preservedConfigs: string[];
+  copyLabel?: string;
+  sameBatchSnapshotIds: string[];
+  message: string;
+}
+
+/**
+ * Read-only preview of what a rollback WOULD do (no files written/deleted).
+ * file lists are relative paths against the target directory.
+ */
+export function planRollback(
+  paths: RuntimePaths,
+  snapshotId: string,
+  currentSkill?: UnifiedSkill
+): RollbackPlan {
+  const normalizedId = snapshotId.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const all = listSnapshots(paths);
+  const snap = all.find((s) => s.id === normalizedId);
+  if (!snap) {
+    return {
+      snapshotId: normalizedId,
+      found: false,
+      skill: currentSkill?.name ?? "",
+      filesToRemove: [],
+      filesToRestore: 0,
+      preservedConfigs: [],
+      sameBatchSnapshotIds: [],
+      message: `找不到快照：${normalizedId}`,
+    };
+  }
+
+  const sameBatch = all.filter((s) => s.stamp === snap.stamp && s.skill === snap.skill);
+  const targetDir =
+    snap.originalPath && fs.existsSync(path.dirname(snap.originalPath))
+      ? snap.originalPath
+      : currentSkill?.instances.find((i) => i.realPath)?.realPath;
+
+  if (!targetDir) {
+    return {
+      snapshotId: normalizedId,
+      found: true,
+      skill: snap.skill,
+      snapshot: snap,
+      filesToRemove: [],
+      filesToRestore: 0,
+      preservedConfigs: [],
+      copyLabel: snap.copyLabel,
+      sameBatchSnapshotIds: sameBatch.map((s) => s.id),
+      message: `无法确定技能「${snap.skill}」的恢复目标目录。`,
+    };
+  }
+
+  const snapFiles = walkSkillFiles(snap.snapshotPath, { includeNoise: true });
+  const snapRelSet = new Set(snapFiles.keys());
+  const preservedConfigs: string[] = [];
+  const filesToRemove: string[] = [];
+  if (fs.existsSync(targetDir)) {
+    for (const [rel, full] of walkSkillFiles(targetDir, { includeNoise: false })) {
+      if (isPreservedLocalConfig(rel)) {
+        preservedConfigs.push(rel);
+        continue;
+      }
+      void full;
+      if (!snapRelSet.has(rel)) filesToRemove.push(rel);
+    }
+  }
+  const preservedSet = new Set(preservedConfigs);
+  let filesToRestore = 0;
+  for (const rel of snapFiles.keys()) {
+    if (isPreservedLocalConfig(rel) && preservedSet.has(rel)) continue;
+    filesToRestore++;
+  }
+
+  const scopeNote =
+    sameBatch.length > 1
+      ? `仅恢复此副本（${snap.copyLabel ?? ""}），其余 ${sameBatch.length - 1} 个副本不变；同批快照：${sameBatch.map((s) => s.id).join(", ")}`
+      : "仅恢复此快照对应的目录。";
+  return {
+    snapshotId: normalizedId,
+    found: true,
+    skill: snap.skill,
+    snapshot: snap,
+    targetDir,
+    filesToRemove: filesToRemove.sort(),
+    filesToRestore,
+    preservedConfigs: preservedConfigs.sort(),
+    copyLabel: snap.copyLabel,
+    sameBatchSnapshotIds: sameBatch.map((s) => s.id),
+    message: `将恢复 ${filesToRestore} 个文件、删除 ${filesToRemove.length} 个快照外文件到 ${targetDir}。${scopeNote}`,
+  };
 }
 
 function removeEmptyParentDirs(startDir: string, stopAt: string): void {
@@ -287,12 +417,14 @@ export function rollbackSkillSnapshot(
   const snapFiles = walkSkillFiles(snap.snapshotPath, { includeNoise: true });
   const snapRelSet = new Set(snapFiles.keys());
 
+  const removedFiles: string[] = [];
   if (fs.existsSync(targetDir)) {
     for (const [rel, full] of walkSkillFiles(targetDir, { includeNoise: false })) {
       if (isPreservedLocalConfig(rel)) continue;
       if (!snapRelSet.has(rel)) {
         try {
           fs.unlinkSync(full);
+          removedFiles.push(rel);
           removeEmptyParentDirs(path.dirname(full), targetDir);
         } catch {
           // non-fatal
@@ -338,7 +470,11 @@ export function rollbackSkillSnapshot(
     targetPath: targetDir,
     safetySnapshotId,
     filesRestored,
+    filesRemoved: removedFiles.length,
+    removedFiles,
+    copyLabel: snap.copyLabel,
+    sameBatchSnapshotIds: all.filter((s) => s.stamp === snap.stamp && s.skill === snap.skill).map((s) => s.id),
     preservedConfigs: Array.from(preserved.keys()),
-    message: `已将「${snap.skill}」回滚至快照 ${normalizedId}（恢复 ${filesRestored} 个文件${safetySnapshotId ? `，回滚前状态已备份为 ${safetySnapshotId}` : ""}）`,
+    message: `已将「${snap.skill}」回滚至快照 ${normalizedId}（恢复 ${filesRestored} 个文件，删除 ${removedFiles.length} 个快照外文件${snap.copyLabel ? `，${snap.copyLabel}，其余副本不变` : ""}${safetySnapshotId ? `，回滚前状态已备份为 ${safetySnapshotId}` : ""}）`,
   };
 }

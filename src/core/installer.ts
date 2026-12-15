@@ -11,8 +11,9 @@ import type {
 import { buildUpdateDiffFromMaps, isExecutableScriptPath } from "./diff-preview.js";
 import { computeTextSimilarity } from "./discovery.js";
 import { parseFrontmatter } from "./frontmatter.js";
-import { computeSkillContentHash, isPreservedLocalConfig } from "./hash.js";
-import { ALL_AGENTS, type RuntimePaths } from "./paths.js";
+import { computeSkillContentHash, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
+import { refreshAgentRegistry, type RuntimePaths } from "./paths.js";
+import { isValidSkillName } from "./skill-name.js";
 import { createSkillSnapshot } from "./snapshots.js";
 import {
   bindUserSource,
@@ -22,12 +23,10 @@ import {
   writeUserRegistry,
 } from "./sources.js";
 import { fetchRepoTree, getGitHubToken, matchSkillSubpathFromPaths } from "./updater.js";
+import { encodeGithubPath, pruneEmptySubdirs, resolveContainedRemotePath } from "./remote-path.js";
+import { SKILL_MASTER_VERSION } from "../version.js";
 
-const SAFE_SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-
-export function isValidSkillName(name: string): boolean {
-  return SAFE_SKILL_NAME_RE.test(name.trim());
-}
+export { isValidSkillName };
 
 /**
  * Searches skills.sh + SkillHub (or directly inspects a GitHub owner/repo URL)
@@ -88,7 +87,7 @@ export async function searchUpstreamRegistries(
       const res = await fetchFn(
         `https://skills.sh/api/search?q=${encodeURIComponent(query)}&limit=10`,
         {
-          headers: { "User-Agent": "skill-master/0.1.0", Accept: "application/json" },
+          headers: { "User-Agent": `skill-master/${SKILL_MASTER_VERSION}`, Accept: "application/json" },
           signal: AbortSignal.timeout(timeoutMs),
         }
       );
@@ -106,7 +105,7 @@ export async function searchUpstreamRegistries(
       const res = await fetchFn(
         `https://api.skillhub.cn/api/skills?keyword=${encodeURIComponent(query)}&limit=10`,
         {
-          headers: { "User-Agent": "skill-master/0.1.0", Accept: "application/json" },
+          headers: { "User-Agent": `skill-master/${SKILL_MASTER_VERSION}`, Accept: "application/json" },
           signal: AbortSignal.timeout(timeoutMs),
         }
       );
@@ -284,15 +283,26 @@ export async function previewSkillInstall(
 
   const remoteFiles = new Map<string, Buffer>();
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-  const queue = matchedBlobs
-    .map((b) => ({ blob: b, rel: prefix ? b.path.slice(prefix.length) : b.path }))
-    .filter((x) => Boolean(x.rel) && !isPreservedLocalConfig(x.rel));
+  const previewRoot = path.resolve(path.sep, "__skill_preview_root__");
+  const queue: Array<{ blob: (typeof matchedBlobs)[number]; rel: string }> = [];
+  for (const blob of matchedBlobs) {
+    const rawRel = prefix ? blob.path.slice(prefix.length) : blob.path;
+    if (!rawRel) continue;
+    // Validate every remote path and retain its normalized posix form
+    const dest = resolveContainedRemotePath(previewRoot, rawRel);
+    const rel = path.relative(previewRoot, dest).split(path.sep).join("/");
+    if (isPreservedLocalConfig(rel)) continue;
+    queue.push({ blob, rel });
+  }
+  if (!queue.some((item) => item.rel.toLowerCase() === "skill.md")) {
+    throw new Error(`在 ${repo}/${subpath || "(根目录)"} 中未找到 SKILL.md，无法作为技能预览或安装。`);
+  }
 
   let cursor = 0;
   async function worker() {
     while (cursor < queue.length) {
       const item = queue[cursor++];
-      const rawUrl = `https://raw.githubusercontent.com/${repo}/${tree.commitSha}/${item.blob.path}`;
+      const rawUrl = `https://raw.githubusercontent.com/${repo}/${tree.commitSha}/${encodeGithubPath(item.blob.path)}`;
       const res = await fetch(rawUrl, { headers, signal: AbortSignal.timeout(12000) });
       if (!res.ok) throw new Error(`下载预览文件失败 ${item.blob.path}: HTTP ${res.status}`);
       remoteFiles.set(item.rel, Buffer.from(await res.arrayBuffer()));
@@ -382,10 +392,14 @@ export async function installSkillFromGitHub(
     throw new Error(`非法技能名称 "${skillName}"（仅允许字母、数字、点、横杠与下划线）。`);
   }
 
+  refreshAgentRegistry(paths);
   const targetAgents: AgentId[] =
     opts.agents && opts.agents.length > 0
-      ? Array.from(new Set(opts.agents.filter((a): a is AgentId => ALL_AGENTS.includes(a))))
+      ? Array.from(new Set(opts.agents.filter((a): a is AgentId => Boolean(paths.agentDirs[a]))))
       : ["agents"];
+  if (targetAgents.length === 0) {
+    throw new Error("未找到任何有效的目标 AI 工具目录。");
+  }
 
   // Prefer "agents" as the canonical physical owner if selected; otherwise first selected agent
   const canonicalAgent: AgentId = targetAgents.includes("agents") ? "agents" : targetAgents[0];
@@ -426,15 +440,24 @@ export async function installSkillFromGitHub(
   // Download all files into memory first (atomic failure before touching disk)
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   const downloaded: Array<{ relPath: string; buf: Buffer }> = [];
-  const queue = matchedBlobs
-    .map((b) => ({ blob: b, relPath: prefix ? b.path.slice(prefix.length) : b.path }))
-    .filter((x) => Boolean(x.relPath) && !isPreservedLocalConfig(x.relPath));
+  const queue: Array<{ blob: (typeof matchedBlobs)[number]; relPath: string }> = [];
+  for (const blob of matchedBlobs) {
+    const rawRelPath = prefix ? blob.path.slice(prefix.length) : blob.path;
+    if (!rawRelPath) continue;
+    const dest = resolveContainedRemotePath(canonicalDir, rawRelPath);
+    const relPath = path.relative(path.resolve(canonicalDir), dest).split(path.sep).join("/");
+    if (isPreservedLocalConfig(relPath)) continue;
+    queue.push({ blob, relPath });
+  }
+  if (!queue.some((item) => item.relPath.toLowerCase() === "skill.md")) {
+    throw new Error(`在 ${repo}/${subpath || "(根目录)"} 中未找到 SKILL.md，无法安装为技能。`);
+  }
 
   let cursor = 0;
   async function worker() {
     while (cursor < queue.length) {
       const item = queue[cursor++];
-      const rawUrl = `https://raw.githubusercontent.com/${repo}/${tree.commitSha}/${item.blob.path}`;
+      const rawUrl = `https://raw.githubusercontent.com/${repo}/${tree.commitSha}/${encodeGithubPath(item.blob.path)}`;
       const res = await fetch(rawUrl, { headers, signal: AbortSignal.timeout(12000) });
       if (!res.ok) throw new Error(`下载失败 ${item.blob.path}: HTTP ${res.status}`);
       downloaded.push({ relPath: item.relPath, buf: Buffer.from(await res.arrayBuffer()) });
@@ -442,48 +465,147 @@ export async function installSkillFromGitHub(
   }
   await Promise.all(Array.from({ length: Math.min(6, queue.length) }, () => worker()));
 
-  if (fs.existsSync(canonicalDir) && opts.overwrite) {
-    createSkillSnapshot(paths, {
-      skill: skillName,
-      sourceDir: canonicalDir,
-      reason: "pre-update",
-      repo,
-      toVersion: tree.versionTag ?? tree.commitSha.slice(0, 10),
-    });
+  // Plan overwrite snapshots & other-agent replacements BEFORE touching any disk files
+  const otherAgents = targetAgents.filter((agent) => agent !== canonicalAgent);
+  type OtherAgentPlan =
+    | { agent: AgentId; action: "link"; path: string }
+    | { agent: AgentId; action: "create"; path: string }
+    | { agent: AgentId; action: "replace"; path: string };
+  const otherAgentPlans: OtherAgentPlan[] = [];
+  const snapshotSources: string[] = [];
+
+  if (opts.overwrite && fs.existsSync(canonicalDir)) {
+    snapshotSources.push(canonicalDir);
   }
 
-  // Write canonical physical directory
+  for (const agent of otherAgents) {
+    const agentRoot = paths.agentDirs[agent];
+    const linkPath = path.join(agentRoot, skillName);
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.lstatSync(linkPath);
+    } catch {
+      st = null;
+    }
+    if (!st) {
+      otherAgentPlans.push({ agent, action: "create", path: linkPath });
+      continue;
+    }
+    if (st.isSymbolicLink()) {
+      let target: string | null = null;
+      try {
+        const rawTarget = fs.readlinkSync(linkPath);
+        target = path.isAbsolute(rawTarget) ? rawTarget : path.resolve(path.dirname(linkPath), rawTarget);
+      } catch {
+        target = null;
+      }
+      if (target && path.resolve(target).toLowerCase() === path.resolve(canonicalDir).toLowerCase()) {
+        otherAgentPlans.push({ agent, action: "link", path: linkPath });
+        continue;
+      }
+      if (!opts.overwrite) continue;
+      if (target) {
+        try {
+          if (fs.statSync(target).isDirectory()) snapshotSources.push(target);
+        } catch {
+          // dangling link target: nothing to snapshot
+        }
+      }
+      otherAgentPlans.push({ agent, action: "replace", path: linkPath });
+      continue;
+    }
+    if (!opts.overwrite) continue;
+    snapshotSources.push(linkPath);
+    otherAgentPlans.push({ agent, action: "replace", path: linkPath });
+  }
+
+  if (snapshotSources.length > 0) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    for (let idx = 0; idx < snapshotSources.length; idx++) {
+      createSkillSnapshot(paths, {
+        skill: skillName,
+        sourceDir: snapshotSources[idx],
+        stamp,
+        copyIndex: idx,
+        totalCopies: snapshotSources.length,
+        reason: "pre-update",
+        repo,
+        toVersion: tree.versionTag ?? tree.commitSha.slice(0, 10),
+      });
+    }
+  }
+
+  // Write canonical physical directory (on overwrite, prune stale upstream-deleted non-private files first)
   fs.mkdirSync(canonicalDir, { recursive: true });
+  if (opts.overwrite) {
+    const upstreamRelSet = new Set(downloaded.map((item) => item.relPath));
+    const existingFiles = walkSkillFiles(canonicalDir, { includeNoise: false });
+    for (const [rel, fullPath] of existingFiles.entries()) {
+      if (isPreservedLocalConfig(rel)) continue;
+      if (upstreamRelSet.has(rel)) continue;
+      try {
+        fs.rmSync(fullPath, { force: true });
+      } catch {
+        // best-effort cleanup of stale files
+      }
+    }
+    pruneEmptySubdirs(canonicalDir);
+  }
   for (const item of downloaded) {
-    const dest = path.join(canonicalDir, item.relPath);
+    const dest = resolveContainedRemotePath(canonicalDir, item.relPath);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, item.buf);
   }
 
   // Create Directory Junctions for any additional selected agents (single-source, zero duplicate copies!)
   const linkedAgents: AgentId[] = [canonicalAgent];
-  for (const agent of targetAgents) {
-    if (agent === canonicalAgent) continue;
-    const agentRoot = paths.agentDirs[agent];
-    const linkPath = path.join(agentRoot, skillName);
+  for (const plan of otherAgentPlans) {
+    if (plan.action === "link") {
+      linkedAgents.push(plan.agent);
+      continue;
+    }
+    const agentRoot = paths.agentDirs[plan.agent];
     fs.mkdirSync(agentRoot, { recursive: true });
-    let alreadyExists = false;
+    if (plan.action === "replace") {
+      let st: fs.Stats | null = null;
+      try {
+        st = fs.lstatSync(plan.path);
+      } catch {
+        st = null;
+      }
+      if (st) {
+        if (st.isSymbolicLink()) {
+          try {
+            fs.rmdirSync(plan.path);
+          } catch {
+            try {
+              fs.unlinkSync(plan.path);
+            } catch {
+              // ignore
+            }
+          }
+        } else {
+          fs.rmSync(plan.path, { recursive: true, force: true });
+        }
+      }
+    }
+    let exists = false;
     try {
-      fs.lstatSync(linkPath);
-      alreadyExists = true;
+      fs.lstatSync(plan.path);
+      exists = true;
     } catch {
-      alreadyExists = false;
+      exists = false;
     }
-    if (!alreadyExists) {
-      fs.symlinkSync(canonicalDir, linkPath, "junction");
-      linkedAgents.push(agent);
+    if (!exists) {
+      fs.symlinkSync(canonicalDir, plan.path, "junction");
     }
+    linkedAgents.push(plan.agent);
   }
 
   // Immediately persist full Provenance binding (born tracked & Release-first updatable!)
   const baseHash = computeSkillContentHash(canonicalDir);
   const remoteTreeSha = tree.trees.get(subpath) ?? tree.commitSha;
-  bindUserSource(paths, skillName, repo, subpath, undefined, baseHash, "stable");
+  bindUserSource(paths, skillName, repo, subpath, undefined, baseHash, undefined);
   const reg = readUserRegistry(paths);
   if (reg.bindings[skillName]) {
     reg.bindings[skillName].lastTreeSha = remoteTreeSha;

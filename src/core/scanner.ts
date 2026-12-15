@@ -8,11 +8,12 @@ import type {
   SkillInstance,
   UnifiedSkill,
 } from "../types.js";
+import { detectInstalledAgents } from "./agents.js";
 import { isExecutableScriptPath } from "./diff-preview.js";
 import { classifyCrossAgentDiff, probeInstanceDefects } from "./doctor.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import { computeSkillContentHash, walkSkillFiles } from "./hash.js";
-import { ALL_AGENTS, type RuntimePaths } from "./paths.js";
+import { getKnownAgentIds, refreshAgentRegistry, type RuntimePaths } from "./paths.js";
 import { loadSourceIndexes, resolveOwnerAndSource } from "./sources.js";
 import { readStashManifest } from "./stash.js";
 import { readCachedTelemetry } from "./telemetry.js";
@@ -109,8 +110,10 @@ function inspectSkillDir(
 }
 
 export function scanWorkspace(paths: RuntimePaths): ScanReport {
+  const agentSpecs = refreshAgentRegistry(paths);
+  const knownAgents = getKnownAgentIds(paths);
   const indexes = loadSourceIndexes(paths);
-  const stashManifest = readStashManifest(paths);
+  const stashManifest = readStashManifest(paths, { allowMigrate: false, allowCorruptBackup: false });
   const cachedTelemetry = readCachedTelemetry(paths);
   const byName = new Map<string, SkillInstance[]>();
 
@@ -121,9 +124,9 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
   };
 
   // 1. Scan active agent directories
-  for (const agent of ALL_AGENTS) {
+  for (const agent of knownAgents) {
     const dir = paths.agentDirs[agent];
-    if (!fs.existsSync(dir)) continue;
+    if (!dir || !fs.existsSync(dir)) continue;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -141,25 +144,40 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
   const seenStashed = new Set<string>();
   for (const entry of stashManifest.entries) {
     const key = `${entry.agent}:${entry.name}`;
-    seenStashed.add(key);
+    // Only mark seen once actually pushed below; a virtual (unmigrated legacy)
+    // entry whose rewritten stashPath does not exist yet must fall through to the
+    // on-disk legacy scan in step 3.
     if (entry.kind === "link") {
+      seenStashed.add(key);
       pushInstance(
         inspectSkillDir(entry.name, entry.agent, entry.originalPath, "stashed", entry.linkTarget)
       );
     } else if (entry.stashPath && fs.existsSync(entry.stashPath)) {
+      seenStashed.add(key);
       pushInstance(inspectSkillDir(entry.name, entry.agent, entry.stashPath, "stashed"));
     }
   }
 
   // 3. Scan any unindexed folders inside ~/.skill-master/stash/<agent>/
-  for (const agent of ALL_AGENTS) {
-    const sDir = path.join(paths.stashDir, agent);
-    if (!fs.existsSync(sDir)) continue;
-    for (const entry of fs.readdirSync(sDir, { withFileTypes: true })) {
-      if (entry.name.startsWith(".")) continue;
-      const key = `${agent}:${entry.name}`;
-      if (seenStashed.has(key)) continue;
-      pushInstance(inspectSkillDir(entry.name, agent, path.join(sDir, entry.name), "stashed"));
+  //    (and the legacy standby dir read-only, so pre-migration skills stay visible without writes)
+  for (const agent of knownAgents) {
+    for (const rootDir of [paths.stashDir, paths.legacyStandbyDir]) {
+      const sDir = path.join(rootDir, agent);
+      if (!fs.existsSync(sDir)) continue;
+      let stashEntries: fs.Dirent[];
+      try {
+        stashEntries = fs.readdirSync(sDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of stashEntries) {
+        if (entry.name.startsWith(".")) continue;
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        const key = `${agent}:${entry.name}`;
+        if (seenStashed.has(key)) continue;
+        seenStashed.add(key);
+        pushInstance(inspectSkillDir(entry.name, agent, path.join(sDir, entry.name), "stashed"));
+      }
     }
   }
 
@@ -167,8 +185,12 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
   const allDefects: RuntimeDefect[] = [];
   const allDiffs: CrossAgentDiff[] = [];
 
-  const byAgentActive: Record<AgentId, number> = { agents: 0, claude: 0, codex: 0, gemini: 0 };
-  const byAgentStashed: Record<AgentId, number> = { agents: 0, claude: 0, codex: 0, gemini: 0 };
+  const byAgentActive: Record<AgentId, number> = {};
+  const byAgentStashed: Record<AgentId, number> = {};
+  for (const agent of knownAgents) {
+    byAgentActive[agent] = 0;
+    byAgentStashed[agent] = 0;
+  }
 
   for (const name of Array.from(byName.keys()).sort((a, b) => a.localeCompare(b))) {
     const instances = byName.get(name)!;
@@ -179,8 +201,8 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
       new Set(instances.filter((i) => i.status === "stashed").map((i) => i.agent))
     );
 
-    for (const a of activeAgents) byAgentActive[a]++;
-    for (const a of stashedAgents) byAgentStashed[a]++;
+    for (const a of activeAgents) byAgentActive[a] = (byAgentActive[a] ?? 0) + 1;
+    for (const a of stashedAgents) byAgentStashed[a] = (byAgentStashed[a] ?? 0) + 1;
 
     const primary = instances.find((i) => i.status === "active" && i.hasSkillMd) ?? instances[0];
     const distinctRealPaths = Array.from(
@@ -272,9 +294,16 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
     (s) => s.source.kind === "github" || s.source.kind === "git" || s.owner === "local-dev-repo"
   ).length;
 
+  const agents = detectInstalledAgents(
+    agentSpecs,
+    { byAgentActive, byAgentStashed },
+    { probePath: paths.probePath, envPath: paths.envPath }
+  );
+
   return {
     scannedAt: new Date().toISOString(),
     telemetryUpdatedAt: cachedTelemetry?.updatedAt ?? null,
+    agents,
     summary: {
       totalUnique: skills.length,
       activeUnique,

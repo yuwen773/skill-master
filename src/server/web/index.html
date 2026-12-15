@@ -4,10 +4,20 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Skill Master · 跨 Agent 技能工作台</title>
+  <meta name="theme-color" id="meta-theme-color" content="#e9ecf1" />
+  <script>
+    try {
+      var savedTheme = localStorage.getItem("sm.arc.theme.v2") || localStorage.getItem("sm.arc.theme");
+      if (["periwinkle", "sunset", "glacier", "midnight", "ember"].includes(savedTheme)) {
+        document.documentElement.dataset.theme = savedTheme;
+      }
+    } catch (e) {}
+  </script>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <a class="skip-link" href="#arc-canvas">跳到主要内容</a>
   <div class="arc-shell" id="arc-shell" data-theme="mist">
     <div class="arc-theme-veil" id="arc-theme-veil" aria-hidden="true"></div>
     <div class="mobile-scrim" id="mobile-scrim" aria-hidden="true"></div>
@@ -31,7 +41,7 @@
       <div class="arc-top">
         <div class="arc-brand-row">
           <div class="arc-app-icon">
-            <img src="/assets/logo.svg" alt="Skill Master Logo" width="26" height="26" />
+            <img src="/assets/logo.svg" alt="" aria-hidden="true" width="26" height="26" />
           </div>
           <span class="arc-brand-title">Skill Master</span>
         </div>
@@ -47,46 +57,21 @@
           <span class="arc-kbd" id="cmd-kbd">Ctrl K</span>
         </button>
 
-        <!-- 2x2 Agent Space Tiles (calm architectural tiles; respect user's chosen theme) -->
+        <!-- 2x2 Agent Space Tiles (dynamically populated from auto-discovered agents on this machine) -->
         <div class="fav-grid" id="fav-agents">
           <button type="button" class="fav-tile active" data-agent="all">
             <div class="fav-top">
               <span class="fav-mark" data-mark="all" aria-hidden="true">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
               </span>
               <span class="fav-cnt" id="side-agent-all">0</span>
             </div>
             <span class="fav-name">全部空间</span>
           </button>
-          <button type="button" class="fav-tile" data-agent="claude">
-            <div class="fav-top">
-              <span class="fav-mark" data-mark="claude" aria-hidden="true"><i class="fav-dot" style="background:#d97757"></i></span>
-              <span class="fav-cnt" id="side-agent-claude">0</span>
-            </div>
-            <span class="fav-name">Claude Code</span>
-          </button>
-          <button type="button" class="fav-tile" data-agent="codex">
-            <div class="fav-top">
-              <span class="fav-mark" data-mark="codex" aria-hidden="true"><i class="fav-dot" style="background:#10a37f"></i></span>
-              <span class="fav-cnt" id="side-agent-codex">0</span>
-            </div>
-            <span class="fav-name">Codex</span>
-          </button>
-          <button type="button" class="fav-tile" data-agent="agents">
-            <div class="fav-top">
-              <span class="fav-mark" data-mark="agents" aria-hidden="true"><i class="fav-dot" style="background:#4f64e8"></i></span>
-              <span class="fav-cnt" id="side-agent-agents">0</span>
-            </div>
-            <span class="fav-name">Antigravity</span>
-          </button>
         </div>
 
-        <!-- Secondary Gemini CLI filter: hidden automatically when user has no Gemini CLI skills -->
-        <button type="button" class="gemini-sub-btn" id="btn-agent-gemini" data-agent="gemini" hidden>
-          <span class="gemini-dot" aria-hidden="true"></span>
-          <span style="flex:1;text-align:left">Gemini CLI</span>
-          <span class="fav-cnt" id="side-agent-gemini">0</span>
-        </button>
+        <!-- Additional auto-discovered agents (4th+ detected providers, e.g. Gemini CLI, Cursor, OpenCode) -->
+        <div class="extra-agents-list" id="extra-agents-list" hidden></div>
 
         <div class="arc-divider"></div>
 
@@ -117,7 +102,7 @@
             <span class="arc-nav-icon" aria-hidden="true">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15 11-3-3-3 3"/><path d="M12 16V8"/></svg>
             </span>
-            <span class="arc-nav-label">更新与回滚</span>
+            <span class="arc-nav-label">升级与回滚</span>
             <span class="arc-nav-dot" id="nav-dot-updates" hidden></span>
             <span class="arc-nav-num accent" id="nav-count-updates" hidden>0</span>
           </button>
@@ -148,29 +133,29 @@
         <span class="arc-bottom-label">外观</span>
         <div class="space-dots" id="theme-dots" role="radiogroup" aria-label="界面外观主题">
           <button type="button" class="space-dot-btn active" role="radio" aria-checked="true" data-theme="mist" title="极简银灰（默认浅色）" aria-label="极简银灰（默认浅色）">
-            <span class="space-swatch" style="background:linear-gradient(135deg,#eef0f4,#d5dae3)"></span>
+            <span class="space-swatch"></span>
           </button>
           <button type="button" class="space-dot-btn" role="radio" aria-checked="false" data-theme="periwinkle" title="雾蓝紫（浅色）" aria-label="雾蓝紫（浅色）">
-            <span class="space-swatch" style="background:linear-gradient(135deg,#c2cef7,#e4cde0)"></span>
+            <span class="space-swatch"></span>
           </button>
           <button type="button" class="space-dot-btn" role="radio" aria-checked="false" data-theme="sunset" title="暖桃（浅色）" aria-label="暖桃（浅色）">
-            <span class="space-swatch" style="background:linear-gradient(135deg,#f4c3aa,#e2cce9)"></span>
+            <span class="space-swatch"></span>
           </button>
           <button type="button" class="space-dot-btn" role="radio" aria-checked="false" data-theme="glacier" title="冰青（浅色）" aria-label="冰青（浅色）">
-            <span class="space-swatch" style="background:linear-gradient(135deg,#9fdccf,#b4d0f3)"></span>
+            <span class="space-swatch"></span>
           </button>
           <button type="button" class="space-dot-btn" role="radio" aria-checked="false" data-theme="midnight" title="深空（暗色）" aria-label="深空（暗色）">
-            <span class="space-swatch" style="background:linear-gradient(135deg,#2b356b,#131624)"></span>
+            <span class="space-swatch"></span>
           </button>
           <button type="button" class="space-dot-btn" role="radio" aria-checked="false" data-theme="ember" title="余烬（暗色）" aria-label="余烬（暗色）">
-            <span class="space-swatch" style="background:linear-gradient(135deg,#663136,#16151d)"></span>
+            <span class="space-swatch"></span>
           </button>
         </div>
       </div>
     </aside>
 
     <!-- RIGHT FLOATING WORKBENCH CANVAS -->
-    <main class="arc-canvas" id="arc-canvas">
+    <main class="arc-canvas" id="arc-canvas" tabindex="-1">
       <header class="canvas-bar">
         <div class="canvas-inner canvas-bar-inner">
           <div class="canvas-title-wrap">
@@ -194,28 +179,28 @@
               <span id="btn-check-text">检查更新</span>
             </button>
             <button type="button" id="btn-refresh" class="icon-btn" title="重新扫描本机技能目录" aria-label="重新扫描本机技能目录">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
             </button>
           </div>
         </div>
       </header>
 
       <!-- View 1: Skills Library & Stash Vault -->
-      <section id="view-skills" class="view-section">
+      <section id="view-skills" class="view-section" aria-label="技能列表">
         <div class="canvas-subbar" id="skills-subbar">
           <div class="canvas-inner canvas-subbar-inner">
-            <div class="arc-tabs" id="status-filters">
-              <button type="button" class="arc-tab active" data-filter="all">全部</button>
-              <button type="button" class="arc-tab" data-filter="active">已启用</button>
-              <button type="button" class="arc-tab" data-filter="stashed">已暂存</button>
-              <button type="button" class="arc-tab" data-filter="auto">自动触发</button>
-              <button type="button" class="arc-tab" data-filter="slash-only">仅 /命令</button>
-              <button type="button" class="arc-tab" data-filter="cold" hidden>30天未用</button>
-              <button type="button" class="arc-tab" data-filter="untracked" hidden>未关联仓库</button>
+            <div class="arc-tabs" id="status-filters" role="group" aria-label="状态筛选">
+              <button type="button" class="arc-tab active" data-filter="all" aria-pressed="true">全部</button>
+              <button type="button" class="arc-tab" data-filter="active" aria-pressed="false">已启用</button>
+              <button type="button" class="arc-tab" data-filter="stashed" aria-pressed="false">已暂存</button>
+              <button type="button" class="arc-tab" data-filter="auto" aria-pressed="false">自动触发</button>
+              <button type="button" class="arc-tab" data-filter="slash-only" aria-pressed="false">仅 /命令</button>
+              <button type="button" class="arc-tab" data-filter="cold" aria-pressed="false" hidden>30天未用</button>
+              <button type="button" class="arc-tab" data-filter="untracked" aria-pressed="false" hidden>未关联仓库</button>
             </div>
             <div class="subbar-right">
               <div class="inline-search">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
                 <input id="search-input" type="search" placeholder="筛选当前列表 (按 / 聚焦)..." aria-label="筛选当前技能列表" />
               </div>
               <div class="select-wrap" id="sort-select-wrap">
@@ -226,11 +211,11 @@
                   <option value="hits-asc">30天调用低→高</option>
                   <option value="name">名称 A-Z</option>
                 </select>
-                <svg class="select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                <svg class="select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
               </div>
-              <div class="arc-tabs" id="group-mode-toggle">
-                <button type="button" class="arc-tab active" data-group-mode="suite">按套件</button>
-                <button type="button" class="arc-tab" data-group-mode="flat">平铺</button>
+              <div class="arc-tabs" id="group-mode-toggle" role="group" aria-label="分组方式">
+                <button type="button" class="arc-tab active" data-group-mode="suite" aria-pressed="true">按套件</button>
+                <button type="button" class="arc-tab" data-group-mode="flat" aria-pressed="false">平铺</button>
               </div>
             </div>
           </div>
@@ -239,7 +224,7 @@
         <div class="canvas-body">
           <div class="canvas-inner canvas-body-inner">
             <div id="stashed-intro" class="view-lead" hidden>
-              已暂存的技能不参与模型触发，所有文件完好保留在本机，点击开关即可原样恢复。
+              已暂存的技能不参与模型触发，所有文件完好保留在本机，点击「恢复」即可原样启用。
             </div>
 
             <div id="whisper-strip" class="whisper-strip" hidden>
@@ -255,7 +240,7 @@
               <div class="list-header-right">
                 <button type="button" id="btn-stash-all-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部未用</button>
                 <button type="button" id="btn-restore-all-stashed" class="btn btn-ok btn-sm" hidden>一键恢复全部已暂存</button>
-                <span class="list-meta" id="list-meta">正在扫描本机技能...</span>
+                <span class="list-meta" id="list-meta" role="status" aria-live="polite">正在扫描本机技能...</span>
               </div>
             </div>
 
@@ -275,7 +260,7 @@
       </section>
 
       <!-- View 2: 30-Day Local Usage Heatmap Dashboard -->
-      <section id="view-heatmap" class="view-section" hidden>
+      <section id="view-heatmap" class="view-section" aria-label="调用统计" hidden>
         <div class="canvas-body">
           <div class="canvas-inner canvas-body-inner">
             <p class="view-lead" id="heatmap-banner-desc">
@@ -330,7 +315,7 @@
 
               <div class="hm-card">
                 <div class="hm-card-head">
-                  <h3>近 30 天每日调用密度（点击任意日期查看明细）</h3>
+                  <h2>近 30 天每日调用密度（点击任意日期查看明细）</h2>
                   <div class="hm-legend">
                     <span>少</span>
                     <span class="hm-legend-sq" style="background:var(--heat-0)"></span>
@@ -377,7 +362,7 @@
       </section>
 
       <!-- View 3: Updates & Rollback Center -->
-      <section id="view-updates" class="view-section" hidden>
+      <section id="view-updates" class="view-section" aria-label="升级与快照" hidden>
         <div class="canvas-body">
           <div class="canvas-inner canvas-body-inner">
             <p class="view-lead" id="updates-banner">
@@ -395,7 +380,7 @@
 
             <div id="snapshots-section" class="snapshots-section">
               <div class="section-bar">
-                <h3 class="group-heading" style="margin:0;padding:0">回滚快照历史</h3>
+                <h2 class="group-heading" style="margin:0;padding:0">回滚快照历史</h2>
                 <span class="list-meta" id="snapshots-meta">共 0 条快照</span>
               </div>
               <div id="snapshots-list" class="doctor-cards"></div>
@@ -405,7 +390,7 @@
       </section>
 
       <!-- View 4: Health Doctor -->
-      <section id="view-doctor" class="view-section" hidden>
+      <section id="view-doctor" class="view-section" aria-label="健康体检" hidden>
         <div class="canvas-body">
           <div class="canvas-inner canvas-body-inner">
             <p class="view-lead" id="health-banner">
@@ -413,7 +398,7 @@
             </p>
 
             <div class="section-bar">
-              <h3 class="group-heading" style="margin:0;padding:0">体检发现</h3>
+              <h2 class="group-heading" style="margin:0;padding:0">体检发现</h2>
               <div class="arc-tabs" id="doctor-category-filters">
                 <button type="button" class="arc-tab active" data-doc-cat="all">全部</button>
                 <button type="button" class="arc-tab" data-doc-cat="runtime">运行时</button>
@@ -433,7 +418,7 @@
       </section>
 
       <!-- View 5: Restrained Precision Install -->
-      <section id="view-install" class="view-section" hidden>
+      <section id="view-install" class="view-section" aria-label="安装技能" hidden>
         <div class="canvas-body">
           <div class="canvas-inner canvas-body-inner">
             <p class="view-lead">
@@ -442,13 +427,13 @@
 
             <form id="install-search-form" class="controls-bar">
               <div class="search-box" style="flex:1">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
                 <input id="install-search-input" type="search" placeholder="输入关键词（如 pdf、code-review）或粘贴 GitHub 仓库链接..." aria-label="搜索技能关键词或 GitHub 链接" />
               </div>
               <button type="submit" id="install-search-btn" class="btn btn-primary">搜索技能</button>
             </form>
 
-            <div id="install-search-warnings" class="detect-status warn" hidden></div>
+            <div id="install-search-warnings" class="detect-status warn" role="status" aria-live="polite" hidden></div>
             <div id="install-search-results" class="doctor-cards">
               <div class="empty-state empty-state-install">
                 <p class="empty-state-title">输入工作流关键词，或直接粘贴 GitHub 仓库链接</p>
@@ -537,18 +522,18 @@
   <div id="cmd-modal" class="cmd-backdrop" aria-hidden="true" inert>
     <div class="cmd-box" role="dialog" aria-modal="true" aria-label="快捷命令面板">
       <div class="cmd-input-row">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
-        <input id="cmd-input" type="text" placeholder="搜索技能打开详情，或输入命令（↑↓ 选择，Enter 执行）..." />
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
+        <input id="cmd-input" type="text" placeholder="搜索技能打开详情，或输入命令（↑↓ 选择，Enter 执行）..." aria-label="搜索技能或命令" role="combobox" aria-expanded="true" aria-controls="cmd-list" aria-autocomplete="list" />
       </div>
-      <div class="cmd-list" id="cmd-list"></div>
+      <div class="cmd-list" id="cmd-list" role="listbox" aria-label="技能与命令结果"></div>
     </div>
   </div>
 
   <!-- Bind GitHub Source Modal -->
-  <dialog id="bind-dialog" class="modal modal-wide">
+  <dialog id="bind-dialog" class="modal modal-wide" aria-labelledby="bind-title">
     <form id="bind-form" method="dialog">
       <div class="modal-head-row">
-        <h3>关联 GitHub 仓库</h3>
+        <h3 id="bind-title">关联 GitHub 仓库</h3>
         <button type="button" id="bind-discover-btn" class="btn btn-secondary btn-sm">自动查找仓库</button>
       </div>
       <p class="modal-sub">为 <strong id="bind-skill-name"></strong> 查找或填写上游 GitHub 仓库。查找过程纯只读，点「确认关联」后才会保存。</p>
@@ -566,7 +551,7 @@
         </div>
       </label>
 
-      <div id="bind-detect-status" class="detect-status" hidden></div>
+      <div id="bind-detect-status" class="detect-status" role="status" aria-live="polite" hidden></div>
       <div id="bind-candidates" class="detect-candidates" hidden></div>
 
       <details id="bind-advanced" class="advanced-fold">
@@ -590,12 +575,12 @@
   </dialog>
 
   <!-- Batch Discovery & Explicit Review Modal -->
-  <dialog id="discover-dialog" class="modal modal-xl">
+  <dialog id="discover-dialog" class="modal modal-xl" aria-labelledby="discover-title">
     <div class="discover-modal-wrap">
       <div class="modal-head-row">
-        <h3>批量查找 GitHub 仓库</h3>
+        <h3 id="discover-title">批量查找 GitHub 仓库</h3>
         <button type="button" id="discover-close-x" class="icon-btn" title="关闭" aria-label="关闭">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
       </div>
       <p class="modal-sub">
@@ -623,7 +608,7 @@
   </dialog>
 
   <!-- Update Diff & Incremental Risk Preview Modal -->
-  <dialog id="diff-dialog" class="modal modal-xl">
+  <dialog id="diff-dialog" class="modal modal-xl" aria-labelledby="diff-title">
     <div class="discover-modal-wrap">
       <div class="modal-head-row">
         <div>
@@ -631,7 +616,7 @@
           <div id="diff-sub-badges" class="drawer-badges"></div>
         </div>
         <button type="button" id="diff-close-x" class="icon-btn" title="关闭" aria-label="关闭">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
       </div>
 
@@ -650,6 +635,10 @@
 
       <div class="modal-actions discover-footer">
         <span id="diff-footer-hint" class="list-meta">升级前自动保存回滚快照，并保留本地私有配置</span>
+        <label id="diff-risk-ack-wrap" class="risk-ack-box" hidden>
+          <input type="checkbox" id="diff-risk-ack" />
+          <span>我已阅读上述高风险/新增脚本提示，确认继续升级</span>
+        </label>
         <div style="display:flex;gap:8px">
           <button type="button" id="diff-cancel" class="btn btn-secondary">关闭</button>
           <button type="button" id="diff-apply-btn" class="btn btn-primary" disabled>确认升级</button>
@@ -659,7 +648,7 @@
   </dialog>
 
   <!-- Pre-Install Gate & Single-Source Install Modal -->
-  <dialog id="install-preview-dialog" class="modal modal-xl">
+  <dialog id="install-preview-dialog" class="modal modal-xl" aria-labelledby="inst-prev-title">
     <div class="discover-modal-wrap">
       <div class="modal-head-row">
         <div>
@@ -667,7 +656,7 @@
           <div id="inst-prev-badges" class="drawer-badges"></div>
         </div>
         <button type="button" id="inst-prev-close-x" class="icon-btn" title="关闭" aria-label="关闭">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
       </div>
 
@@ -683,13 +672,12 @@
         <div id="inst-prev-lints" class="risk-panel"></div>
 
         <div class="agent-pick-box">
-          <div class="block-label" style="margin-bottom:8px">安装到哪些 AI 工具（已为你自动勾选常用工具，单份源文件共享不占重复空间）</div>
-          <div class="agent-pick-grid" id="inst-agent-checks">
-            <label class="agent-check-chip"><input type="checkbox" value="agents" checked /> Antigravity</label>
-            <label class="agent-check-chip"><input type="checkbox" value="claude" /> Claude Code</label>
-            <label class="agent-check-chip"><input type="checkbox" value="codex" /> Codex</label>
-            <label class="agent-check-chip"><input type="checkbox" value="gemini" /> Gemini CLI</label>
-          </div>
+          <div class="block-label" style="margin-bottom:8px">安装到哪些 AI 工具（已自动识别本机已装工具，单份源文件共享不占重复空间）</div>
+          <div class="agent-pick-grid" id="inst-agent-checks"></div>
+          <details id="inst-other-agents-fold" class="advanced-fold" style="margin-top:10px" hidden>
+            <summary id="inst-other-agents-summary">显示本机未检测到的其他 AI 工具</summary>
+            <div class="agent-pick-grid" id="inst-other-agent-checks" style="margin-top:8px"></div>
+          </details>
         </div>
 
         <label id="inst-risk-ack-wrap" class="risk-ack-box" hidden>
@@ -714,7 +702,7 @@
   </dialog>
 
   <!-- Confirmation Modal -->
-  <dialog id="confirm-dialog" class="modal">
+  <dialog id="confirm-dialog" class="modal" aria-labelledby="confirm-title">
     <div class="confirm-body">
       <h3 id="confirm-title">确认操作</h3>
       <p id="confirm-desc" class="modal-sub"></p>

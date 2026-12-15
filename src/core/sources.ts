@@ -10,6 +10,7 @@ import type {
   UserSourceBinding,
 } from "../types.js";
 import type { RuntimePaths } from "./paths.js";
+import { backupCorruptFile, writeFileAtomicSync } from "./atomic-write.js";
 
 interface LockEntry {
   source?: string;
@@ -65,13 +66,14 @@ export function readUserRegistry(paths: RuntimePaths): UserRegistry {
     const parsed = JSON.parse(fs.readFileSync(paths.registryPath, "utf8")) as UserRegistry;
     return { version: 1, bindings: parsed.bindings ?? {} };
   } catch {
+    // Preserve the corrupt registry before the next write silently replaces all bindings
+    backupCorruptFile(paths.registryPath);
     return { version: 1, bindings: {} };
   }
 }
 
 export function writeUserRegistry(paths: RuntimePaths, registry: UserRegistry): void {
-  fs.mkdirSync(paths.stateDir, { recursive: true });
-  fs.writeFileSync(paths.registryPath, JSON.stringify(registry, null, 2) + "\n", "utf8");
+  writeFileAtomicSync(paths.registryPath, JSON.stringify(registry, null, 2) + "\n");
 }
 
 export function bindUserSource(
