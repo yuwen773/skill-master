@@ -63,7 +63,19 @@ export function probeInstanceDefects(
     return defects;
   }
 
-  if (!inst.hasSkillMd || !inst.realPath) {
+  // Resolve the actual SKILL.md entry case-insensitively (exact name preferred):
+  // on case-sensitive filesystems a mis-cased file must be read so Doctor can
+  // report BOM/YAML/casing defects instead of a bare "missing".
+  let mdEntry: string | undefined;
+  if (inst.realPath) {
+    try {
+      const entries = fs.readdirSync(inst.realPath);
+      mdEntry = entries.find((e) => e === "SKILL.md") ?? entries.find((e) => /^skill\.md$/i.test(e));
+    } catch {
+      mdEntry = undefined;
+    }
+  }
+  if (!inst.realPath || !mdEntry) {
     defects.push({
       skill: inst.name,
       agent: inst.agent,
@@ -89,7 +101,7 @@ export function probeInstanceDefects(
     });
   }
 
-  const mdPath = path.join(inst.realPath, "SKILL.md");
+  const mdPath = path.join(inst.realPath, mdEntry);
   let rawBuf: Buffer;
   let mdText = "";
   try {
@@ -526,8 +538,10 @@ export function fixSafeLintDefect(
 
   for (const dir of uniqueDirs) {
     if (kind === "utf8-bom") {
-      const mdPath = path.join(dir, "SKILL.md");
-      if (!fs.existsSync(mdPath)) continue;
+      const entries = fs.readdirSync(dir);
+      const mdEntry = entries.find((e) => e === "SKILL.md") ?? entries.find((e) => /^skill\.md$/i.test(e));
+      if (!mdEntry) continue;
+      const mdPath = path.join(dir, mdEntry);
       const buf = fs.readFileSync(mdPath);
       if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
         fs.writeFileSync(mdPath, buf.subarray(3));

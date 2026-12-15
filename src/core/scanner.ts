@@ -64,8 +64,17 @@ function inspectSkillDir(
   let lineCount = 0;
   let scriptFiles: string[] = [];
   if (realPath && !isBrokenLink) {
-    const mdPath = path.join(realPath, "SKILL.md");
-    if (fs.existsSync(mdPath)) {
+    // Locate the actual SKILL.md entry case-insensitively: on case-sensitive
+    // filesystems a mis-cased "skill.md" must still be readable (Doctor flags it separately).
+    let mdEntry: string | undefined;
+    try {
+      const entries = fs.readdirSync(realPath);
+      mdEntry = entries.find((e) => e === "SKILL.md") ?? entries.find((e) => /^skill\.md$/i.test(e));
+    } catch {
+      mdEntry = undefined;
+    }
+    const mdPath = path.join(realPath, mdEntry ?? "SKILL.md");
+    if (mdEntry) {
       hasSkillMd = true;
       try {
         mdText = fs.readFileSync(mdPath, "utf8");
