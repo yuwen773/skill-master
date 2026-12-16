@@ -2675,6 +2675,27 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
   flex-wrap: wrap;
   gap: 6px;
 }
+.confirm-group {
+  width: 100%;
+}
+.confirm-group + .confirm-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--canvas-border);
+}
+.confirm-group-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.confirm-group-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .sync-option-list {
   display: flex;
   flex-direction: column;

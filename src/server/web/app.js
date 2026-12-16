@@ -73,10 +73,17 @@ const UPDATE_LABELS = {
 };
 
 const DOCTOR_CAT_LABELS = {
-  runtime: "运行时",
+  runtime: "运行问题",
   portability: "跨工具兼容",
-  "silent-failure": "静默失败",
+  "silent-failure": "编码与格式",
   routing: "触发与篇幅",
+};
+
+const DOCTOR_CAT_HINTS = {
+  runtime: "运行问题：路径失效、找不到命令等运行环境问题。",
+  portability: "跨工具兼容：同一技能在不同 AI 工具目录中的差异。",
+  "silent-failure": "编码与格式：BOM、SKILL.md 文件名大小写等可一键修复的格式问题。",
+  routing: "触发与篇幅：自动触发方式、说明书过长影响匹配等问题。",
 };
 
 const VIEW_TITLES = {
@@ -129,6 +136,29 @@ const state = {
 const UPDATE_CACHE_TTL_MS = 10 * 60 * 1000;
 const ROUTE_VIEWS = new Set(["skills", "stashed", "heatmap", "updates", "doctor", "install"]);
 let lastHandledHash = "";
+
+const UPDATES_UI_KEY = "sm-updates-ui-v1";
+const UPDATES_FILTERS = new Set(["all", "available", "local-modified", "error", "untracked", "latest"]);
+function loadUpdatesUI() {
+  try {
+    const raw = sessionStorage.getItem(UPDATES_UI_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved && UPDATES_FILTERS.has(saved.filter)) state.updatesFilter = saved.filter;
+    if (saved && Array.isArray(saved.selected)) {
+      state.updatesSelected = new Set(saved.selected.filter((n) => typeof n === "string"));
+    }
+  } catch {}
+}
+function saveUpdatesUI() {
+  try {
+    sessionStorage.setItem(
+      UPDATES_UI_KEY,
+      JSON.stringify({ filter: state.updatesFilter, selected: [...state.updatesSelected] })
+    );
+  } catch {}
+}
+loadUpdatesUI();
 
 function safeDecodeURIComponent(value) {
   try {
@@ -1773,6 +1803,8 @@ function renderHeatmapView() {
   const coldBtn = $("#btn-hm-stash-cold");
   coldBtn.hidden = coldActive.length === 0;
   coldBtn.textContent = `一键暂存全部未用 (${coldActive.length})`;
+  const coldViewBtn = $("#btn-hm-view-cold");
+  if (coldViewBtn) coldViewBtn.hidden = coldActive.length === 0;
   const coldEl = $("#hm-cold-list");
   if (coldActive.length === 0) {
     coldEl.innerHTML = `<div class="list-meta">所有已启用技能在近 30 天内都有实际使用，没有吃灰项。</div>`;
@@ -1923,7 +1955,7 @@ const UPD_FILTER_GROUPS = {
   "local-modified": ["local-modified"],
   error: ["error"],
   untracked: ["untracked"],
-  latest: ["up-to-date", "local-owned"],
+  latest: ["up-to-date"],
 };
 
 function updMatchesFilter(u) {
@@ -1946,9 +1978,12 @@ function visibleAvailInRepo(repo) {
 
 function syncUpdatesSelectionUI() {
   const availNames = new Set(state.updates.filter((u) => u.status === "update-available").map((u) => u.name));
-  for (const n of [...state.updatesSelected]) {
-    if (!availNames.has(n)) state.updatesSelected.delete(n);
+  if (state.updates.length > 0) {
+    for (const n of [...state.updatesSelected]) {
+      if (!availNames.has(n)) state.updatesSelected.delete(n);
+    }
   }
+  saveUpdatesUI();
   document.querySelectorAll("[data-upd-select]").forEach((cb) => {
     cb.checked = state.updatesSelected.has(cb.dataset.updSelect);
   });
@@ -1988,15 +2023,15 @@ async function confirmBulkUpgrade(names, title) {
         : u?.remoteSha
           ? `${u.localSha ?? "local"} → ${u.remoteSha}`
           : "";
+      const hasScript = scriptByName.get(n);
       const meta = [
-        g !== "单独技能" ? g : "",
         verSpan,
-        u?.copiesCount > 1 ? `同步 ${u.copiesCount} 副本` : "",
-        scriptByName.get(n) ? "本地含脚本" : "",
+        u?.copiesCount > 1 ? `${u.copiesCount} 个工具副本` : "",
+        hasScript ? "本地含脚本" : "",
       ]
         .filter(Boolean)
         .join(" · ");
-      return { name: n, meta };
+      return { name: n, meta, group: g, cls: hasScript ? "pill warn" : "" };
     })
   );
   const scopeDesc =
@@ -2005,7 +2040,7 @@ async function confirmBulkUpgrade(names, title) {
       : "";
   const ok = await confirmAction({
     title: title ?? `确认升级已选 ${names.length} 个技能？`,
-    desc: `${scopeDesc}将逐个拉取上游最新版本并同步到所有工具目录，升级前自动保存回滚快照；本地修改过的技能不在本次范围内。单项的完整 diff 与风险审计见各卡「查看变更」。`,
+    desc: `${scopeDesc}将逐个拉取上游最新版本并同步到所有工具目录，升级前自动保存回滚快照；本地修改过的技能不在本次范围内。批量升级不逐个弹出 diff，需要审阅具体改动请先点单卡「查看变更」。`,
     items,
     note:
       scriptCount > 0
@@ -2054,7 +2089,7 @@ function renderUpdatesView() {
   if (state.updates.length === 0) {
     listEl.innerHTML = state.updatesError
       ? `<div class="empty-state">检查远端版本失败：${esc(state.updatesError)}<div style="margin-top:12px"><button type="button" class="btn btn-primary btn-sm" data-run-check-updates="1">重试检查</button></div></div>`
-      : `<div class="empty-state">尚未检查远端版本，请点击右上角「检查更新」。</div>`;
+      : `<div class="empty-state">还没有检查过更新 — 点右上角「检查更新」看看有没有新版。</div>`;
     renderSnapshotsSection();
     return;
   }
@@ -2220,7 +2255,11 @@ function renderUpdatesView() {
 
   let html = mainEntries.map((entry, i) => renderEntry(entry, i)).join("");
   if (visibleEntries.length === 0) {
-    html = `<div class="empty-state">没有符合当前筛选的技能。<div style="margin-top:12px"><button type="button" class="btn btn-secondary btn-sm" data-clear-updates-filter="1">清除筛选</button></div></div>`;
+    if (state.updatesFilter === "available") {
+      html = `<div class="empty-state">当前没有待升级的技能 — 其余技能已是最新、本地已改或尚未关联仓库。<div style="margin-top:12px"><button type="button" class="btn btn-secondary btn-sm" data-updates-filter="all">查看全部 (${state.updates.length})</button></div></div>`;
+    } else {
+      html = `<div class="empty-state">没有符合当前筛选的技能。<div style="margin-top:12px"><button type="button" class="btn btn-secondary btn-sm" data-clear-updates-filter="1">回到待升级</button></div></div>`;
+    }
   } else if (latestEntries.length > 0) {
     html += `<details class="updates-latest-disclosure"><summary>已是最新 / 本地自管（${latestEntries.length} 项）</summary><div class="update-cards" style="margin-top:10px">${latestEntries.map((entry, i) => renderEntry(entry, `latest-${i}`)).join("")}</div></details>`;
   }
@@ -2303,6 +2342,13 @@ function renderDoctorView() {
     btn.textContent = n > 0 ? `${baseLabel} (${n})` : baseLabel;
   });
 
+  const hintEl = $("#doctor-cat-hint");
+  if (hintEl) {
+    const hint = state.doctorCategory === "all" ? "" : (DOCTOR_CAT_HINTS[state.doctorCategory] ?? "");
+    hintEl.textContent = hint;
+    hintEl.hidden = !hint;
+  }
+
   const defs =
     state.doctorCategory === "all"
       ? sortedAll
@@ -2316,7 +2362,7 @@ function renderDoctorView() {
       .map((d) => {
         const sevLabel = d.severity === "HIGH" ? "高风险" : d.severity === "MEDIUM" ? "中度提示" : "轻量建议";
         const sevCls = d.severity === "HIGH" ? "pill danger" : d.severity === "MEDIUM" ? "pill warn" : "pill";
-        const catLabel = DOCTOR_CAT_LABELS[d.category ?? "runtime"] ?? "运行时";
+        const catLabel = DOCTOR_CAT_LABELS[d.category ?? "runtime"] ?? "运行问题";
         const fixBtn =
           d.kind === "utf8-bom" || d.kind === "skill-md-casing"
             ? `<button type="button" class="btn btn-primary btn-sm" data-doctor-fix="${esc(d.skill)}" data-fix-kind="${esc(d.kind)}">一键修复</button>`
@@ -2931,9 +2977,34 @@ function confirmAction({ title, desc, items = [], changelog = "", note = "", dan
     const itemsEl = $("#confirm-items");
     if (items.length > 0) {
       itemsEl.hidden = false;
-      itemsEl.innerHTML = items
-        .map((n) => `<span class="pill">${esc(typeof n === "string" ? n : n.meta ? `${n.name} · ${n.meta}` : n.name)}</span>`)
-        .join("");
+      const grouped = items.some((it) => typeof it === "object" && it.group);
+      if (grouped) {
+        const groupsMap = new Map();
+        for (const it of items) {
+          const key = (typeof it === "object" && it.group) || "其他";
+          if (!groupsMap.has(key)) groupsMap.set(key, []);
+          groupsMap.get(key).push(it);
+        }
+        itemsEl.innerHTML = [...groupsMap.entries()]
+          .map(
+            ([g, arr]) => `
+              <div class="confirm-group">
+                <div class="confirm-group-head"><strong>${esc(g)}</strong><span class="list-meta">${arr.length} 个</span></div>
+                <div class="confirm-group-items">${arr
+                  .map(
+                    (it) =>
+                      `<span class="pill ${it.cls ?? ""}">${esc(`${it.name}${it.meta ? " · " + it.meta : ""}`)}</span>`
+                  )
+                  .join("")}</div>
+              </div>
+            `
+          )
+          .join("");
+      } else {
+        itemsEl.innerHTML = items
+          .map((n) => `<span class="pill">${esc(typeof n === "string" ? n : n.meta ? `${n.name} · ${n.meta}` : n.name)}</span>`)
+          .join("");
+      }
     } else itemsEl.hidden = true;
 
     const clEl = $("#confirm-changelog");
@@ -4664,6 +4735,11 @@ async function promptStashAllCold(forceGlobal = false) {
 
 $("#btn-stash-all-cold").addEventListener("click", () => promptStashAllCold(false));
 $("#btn-hm-stash-cold").addEventListener("click", () => promptStashAllCold(true));
+$("#btn-hm-view-cold")?.addEventListener("click", () => {
+  state.filter = "cold";
+  applySkillsFilterUI();
+  switchView("skills");
+});
 
 $("#btn-restore-all-stashed").addEventListener("click", async () => {
   const scope = getSpaceScope();
@@ -5378,13 +5454,15 @@ document.addEventListener("click", (e) => {
   const updFilterChip = e.target.closest("[data-updates-filter]");
   if (updFilterChip) {
     state.updatesFilter = updFilterChip.dataset.updatesFilter;
+    saveUpdatesUI();
     renderUpdatesView();
     return;
   }
 
   if (e.target.closest("[data-clear-updates-filter]")) {
-    state.updatesFilter = "all";
+    state.updatesFilter = "available";
     state.updatesQuery = "";
+    saveUpdatesUI();
     const inp = $("#updates-search-input");
     if (inp) inp.value = "";
     renderUpdatesView();

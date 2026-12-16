@@ -311,7 +311,7 @@
             </div>
 
             <div id="heatmap-empty" class="empty-state" hidden>
-              近 30 天暂未在本机会话日志中发现技能调用记录。
+              近 30 天还没有技能调用记录 — 正常使用 AI 工具后，这里会自动统计。
             </div>
 
             <div id="heatmap-dashboard" class="dashboard-stack" hidden>
@@ -377,7 +377,10 @@
                     <h3>30 天未使用的已启用技能</h3>
                     <div class="list-meta" style="margin-top:2px">减少闲置自动触发技能可提升模型匹配准确率，暂存不删文件、随时恢复。</div>
                   </div>
-                  <button type="button" id="btn-hm-stash-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部未用</button>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button type="button" id="btn-hm-view-cold" class="btn btn-secondary btn-sm" hidden>去技能库查看</button>
+                    <button type="button" id="btn-hm-stash-cold" class="btn btn-warn btn-sm" hidden>一键暂存全部未用</button>
+                  </div>
                 </div>
                 <div id="hm-cold-list" class="hm-cold-grid"></div>
               </div>
@@ -402,8 +405,8 @@
               <div class="list-meta updates-checked-meta" id="updates-checked-meta" role="status" aria-live="polite" hidden></div>
               <div class="updates-filter-bar" id="updates-filter-bar">
                 <div class="arc-tabs" id="updates-status-filters" role="group" aria-label="按更新状态筛选">
-                  <button type="button" class="arc-tab active" data-updates-filter="all" aria-pressed="true">全部 <span class="uf-count"></span></button>
-                  <button type="button" class="arc-tab" data-updates-filter="available" aria-pressed="false">待升级 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab" data-updates-filter="all" aria-pressed="false">全部 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab active" data-updates-filter="available" aria-pressed="true">待升级 <span class="uf-count"></span></button>
                   <button type="button" class="arc-tab" data-updates-filter="local-modified" aria-pressed="false">本地已改 <span class="uf-count"></span></button>
                   <button type="button" class="arc-tab" data-updates-filter="error" aria-pressed="false">检查失败 <span class="uf-count"></span></button>
                   <button type="button" class="arc-tab" data-updates-filter="untracked" aria-pressed="false">未关联 <span class="uf-count"></span></button>
@@ -453,19 +456,20 @@
         <div class="canvas-body">
           <div class="canvas-inner canvas-body-inner">
             <p class="view-lead" id="health-banner">
-              自动排查路径失效、跨工具兼容差异、编码静默失败与过长说明书，安全格式问题支持一键修复。
+              检查路径失效、跨工具兼容、编码与格式、触发方式与说明书篇幅等常见问题；带「一键修复」的项会先自动保存快照再修复。
             </p>
 
             <div class="section-bar">
               <h2 class="group-heading" style="margin:0;padding:0">体检发现</h2>
               <div class="arc-tabs" id="doctor-category-filters" role="group" aria-label="按问题类别筛选">
                 <button type="button" class="arc-tab active" aria-pressed="true" data-doc-cat="all">全部</button>
-                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="runtime">运行时</button>
-                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="portability">跨工具兼容</button>
-                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="silent-failure">静默失败</button>
-                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="routing">触发与篇幅</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="runtime" title="路径失效、找不到命令等运行环境问题">运行问题</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="portability" title="同一技能在不同 AI 工具目录中的差异">跨工具兼容</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="silent-failure" title="BOM、SKILL.md 文件名大小写等可一键修复的格式问题">编码与格式</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="routing" title="自动触发方式、说明书过长影响匹配等问题">触发与篇幅</button>
               </div>
             </div>
+            <p class="view-lead" id="doctor-cat-hint" hidden></p>
             <div id="defects-list" class="doctor-cards"></div>
 
             <div id="diffs-section">
