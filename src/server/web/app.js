@@ -1294,11 +1294,11 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
 
   const triggerBadge =
     sk.visibility === "slash-only"
-      ? `<span class="pill trigger-manual" title="不会自动触发，需要输入 /${esc(sk.name)} 手动调用">仅 /命令</span>`
+      ? `<span class="pill trigger-manual" title="不会自动触发，需要输入 /${esc(sk.name)} 手动调用">仅 /命令<span class="sr-only">，不会自动触发，需要输入 /${esc(sk.name)} 手动调用</span></span>`
       : "";
 
   const capBadge = sk.hasScripts
-    ? `<span class="pill warn" title="包含 ${sk.scriptFiles.length} 个可执行脚本，运行时会使用当前工具的终端权限">含脚本·${sk.scriptFiles.length}</span>`
+    ? `<span class="pill warn" title="包含 ${sk.scriptFiles.length} 个可执行脚本，运行时会使用当前工具的终端权限">含脚本·${sk.scriptFiles.length}<span class="sr-only">，包含可执行脚本，运行时会使用当前工具的终端权限</span></span>`
     : "";
 
   const scopedAgent = isStashedView ? "all" : state.agent;
@@ -1308,9 +1308,9 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
     typeof scopedHits === "number"
       ? scopedHits > 0
         ? scopedAgent === "all"
-          ? `<span class="row-stat" title="近 30 天实际触发 ${scopedHits} 次（${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）">30天 ${scopedHits}次</span>`
-          : `<span class="row-stat" title="近 30 天在 ${esc(scopedAgentLabel)} 中触发 ${scopedHits} 次（全空间共 ${sk.hits30d ?? scopedHits} 次）">30天 ${scopedHits}次</span>`
-        : `<span class="row-stat is-cold" title="${scopedAgent === "all" ? "近 30 天未使用" : `近 30 天在 ${esc(scopedAgentLabel)} 中未使用`}">30天 未用</span>`
+          ? `<span class="row-stat" title="近 30 天实际触发 ${scopedHits} 次（${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）">30天 ${scopedHits}次<span class="sr-only">（近 30 天实际触发 ${scopedHits} 次，共 ${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）</span></span>`
+          : `<span class="row-stat" title="近 30 天在 ${esc(scopedAgentLabel)} 中触发 ${scopedHits} 次（全空间共 ${sk.hits30d ?? scopedHits} 次）">30天 ${scopedHits}次<span class="sr-only">（近 30 天在 ${esc(scopedAgentLabel)} 中触发 ${scopedHits} 次，全空间共 ${sk.hits30d ?? scopedHits} 次）</span></span>`
+        : `<span class="row-stat is-cold" title="${scopedAgent === "all" ? "近 30 天未使用" : `近 30 天在 ${esc(scopedAgentLabel)} 中未使用`}">30天 未用<span class="sr-only">（${scopedAgent === "all" ? "近 30 天未使用" : `近 30 天在 ${esc(scopedAgentLabel)} 中未使用`}）</span></span>`
       : "";
 
   const upd = getUpdateFor(sk.name);
@@ -1343,7 +1343,7 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
     }),
     ...sk.stashedAgents.map((a) => {
       const info = getAgentMeta(a);
-      return `<span class="mini-agent off" title="已暂存，不参与触发"><i style="background:${esc(info.color)}"></i>${esc(info.label)}</span>`;
+      return `<span class="mini-agent off" title="已暂存，不参与触发"><i style="background:${esc(info.color)}"></i>${esc(info.label)}<span class="sr-only">（已暂存，不参与触发）</span></span>`;
     }),
   ].join("");
 
@@ -1662,7 +1662,7 @@ function renderHeatmapView() {
     .map((a) => {
       const n = byAgent[a.id] ?? 0;
       const pct = (n / grandTotal) * 100;
-      return pct > 0 ? `<div class="agent-share-seg" style="width:${pct.toFixed(1)}%;background:${esc(a.color)}" title="${esc(a.label)}: ${n} 次"></div>` : "";
+      return pct > 0 ? `<div class="agent-share-seg" aria-hidden="true" style="width:${pct.toFixed(1)}%;background:${esc(a.color)}" title="${esc(a.label)}: ${n} 次"></div>` : "";
     })
     .join("");
   $("#hm-agent-legend").textContent = agentOrder
@@ -1684,7 +1684,7 @@ function renderHeatmapView() {
       const tipSkills = d.topSkills.slice(0, 3).map((x) => `${x.skill}(${x.count})`).join(", ");
       const title = `${d.date}：${d.total} 次调用${tipSkills ? " · " + tipSkills : ""}`;
       return `
-        <button type="button" class="hm-day-cell lvl-${lvl} ${selCls}" data-hm-day="${esc(d.date)}" title="${esc(title)}">
+        <button type="button" class="hm-day-cell lvl-${lvl} ${selCls}" data-hm-day="${esc(d.date)}" title="${esc(title)}" aria-label="${esc(title)}">
           <span class="hm-day-d">${esc(shortDate)}</span>
           <span class="hm-day-v">${d.total}</span>
         </button>
@@ -1797,7 +1797,7 @@ function renderSingleUpdateCard(u) {
 
   const staleBadge =
     u.isStale && typeof u.staleDays === "number"
-      ? `<span class="pill warn" title="该外部技能上游超过 180 天未更新，可评估是否暂存">上游 ${u.staleDays} 天未更新</span>`
+      ? `<span class="pill warn" title="该外部技能上游超过 180 天未更新，可评估是否暂存">上游 ${u.staleDays} 天未更新<span class="sr-only">，可评估是否暂存</span></span>`
       : "";
 
   let sub = "";

@@ -649,7 +649,7 @@ html[data-theme="ember"],
   align-items: center;
   justify-content: space-between;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--sidebar-muted);
 }
@@ -726,7 +726,7 @@ html[data-theme="ember"],
   gap: 8px;
 }
 .arc-bottom-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--sidebar-muted);
   padding-left: 4px;
@@ -1084,6 +1084,8 @@ html[data-theme="ember"],
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Keep keyboard focus clear of the sticky updates segment bar (WCAG 2.4.11) */
+  scroll-padding-top: 64px;
   scrollbar-width: thin;
   scrollbar-color: var(--canvas-border-strong) transparent;
 }
@@ -1136,7 +1138,7 @@ html[data-theme="ember"],
   flex-wrap: wrap;
 }
 .whisper-badge {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   padding: 2px 8px;
   border-radius: var(--r-pill);
@@ -1375,8 +1377,9 @@ html[data-theme="ember"],
 .arc-row.is-paused:hover { background: var(--canvas-hover); }
 
 .row-check {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
   accent-color: var(--accent-text, var(--accent));
   cursor: pointer;
   opacity: 1;
@@ -1443,7 +1446,7 @@ button.row-name:hover { color: var(--accent-text, var(--accent)); text-decoratio
   justify-content: flex-end;
 }
 .mini-agent {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   padding: 2px 8px;
   border-radius: var(--r-pill);
@@ -1468,7 +1471,7 @@ button.row-name:hover { color: var(--accent-text, var(--accent)); text-decoratio
   gap: 8px;
 }
 .row-status-tag {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted);
   min-width: 34px;
@@ -1477,7 +1480,7 @@ button.row-name:hover { color: var(--accent-text, var(--accent)); text-decoratio
 
 /* Neutral-First Pills (Color reserved strictly for actionable/warning states) */
 .pill {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   padding: 1px 7px;
   border-radius: var(--r-pill);
@@ -1636,7 +1639,7 @@ button.row-name:hover { color: var(--accent-text, var(--accent)); text-decoratio
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
 }
 .hm-legend-sq {
@@ -2045,7 +2048,7 @@ button.cold-name {
 .drawer-badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .drawer-block { display: flex; flex-direction: column; gap: 6px; }
 .block-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted);
 }
@@ -2337,7 +2340,7 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
 .discover-cand-main { min-width: 0; flex: 1; }
 .discover-cand-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; font-weight: 600; }
 .discover-cand-head a { color: var(--accent-text, var(--accent)); text-decoration: none; font-family: var(--font-mono); }
-.discover-cand-meta { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.discover-cand-meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .discover-cand-desc { font-size: 12px; color: var(--ink-2); margin-top: 4px; }
 
 .discover-modal-wrap { display: flex; flex-direction: column; max-height: 82dvh; }
@@ -2376,7 +2379,7 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
   font-family: var(--font-mono);
   font-size: 12px;
 }
-.discover-row-signals { font-size: 11px; color: var(--muted); margin-top: 5px; }
+.discover-row-signals { font-size: 12px; color: var(--muted); margin-top: 5px; }
 .discover-footer {
   display: flex;
   justify-content: space-between;
@@ -2893,7 +2896,7 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
     justify-content: flex-start;
     flex-wrap: wrap;
   }
-  .agent-dots-row .mini-agent { font-size: 11px; padding: 1px 6px; }
+  .agent-dots-row .mini-agent { font-size: 12px; padding: 1px 6px; }
   .skill-actions { grid-row: 1 / span 2; }
   /* Touch targets on narrow screens */
   .icon-btn { width: 40px; height: 40px; }
@@ -2901,7 +2904,7 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
   .arc-tab { min-height: 40px; display: inline-flex; align-items: center; }
   .btn, .pill-btn { min-height: 40px; }
   .toast-undo { min-height: 40px; padding: 8px 16px; }
-  .row-check { width: 22px; height: 22px; }
+  .row-check { width: 24px; height: 24px; }
   .heatmap-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hm-calendar-grid, .sk-cal-grid { grid-template-columns: repeat(10, minmax(0, 1fr)); }
   .hm-bar-row { grid-template-columns: 120px minmax(0, 1fr) 84px; gap: 8px; }
