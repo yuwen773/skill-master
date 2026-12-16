@@ -4,8 +4,9 @@ import path from "node:path";
 import type { UnifiedSkill, UpdateChannel, UpdateCheckResult } from "../types.js";
 import { computeSkillContentHash, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
 import type { RuntimePaths } from "./paths.js";
+import { normalizePathForCompare } from "./paths.js";
 import { createSkillSnapshot } from "./snapshots.js";
-import { readUserRegistry, writeUserRegistry } from "./sources.js";
+import { computeCopyHashes, readUserRegistry, writeUserRegistry } from "./sources.js";
 import { encodeGithubPath, pruneEmptySubdirs, resolveContainedRemotePath } from "./remote-path.js";
 import { SKILL_MASTER_VERSION } from "../version.js";
 import { writeFileAtomicSync } from "./atomic-write.js";
@@ -46,6 +47,24 @@ interface RepoTreeCache {
 export function normalizeVersion(v?: string): string | undefined {
   if (!v) return undefined;
   return v.trim().replace(/^v/i, "").toLowerCase();
+}
+
+/**
+ * Resolves the baseline content hash expected for a specific physical copy.
+ * - Bindings with per-copy baselines use the entry for this copy (falling back to
+ *   the shared base hash for newly created copies).
+ * - Legacy bindings only know the primary copy's hash; other copies have no
+ *   baseline and must not be reported as locally modified.
+ */
+export function resolveExpectedBaseline(
+  source: { baseContentHash?: string; copyHashes?: Record<string, string> },
+  dir: string,
+  copyIndex: number
+): string | undefined {
+  if (source.copyHashes) {
+    return source.copyHashes[normalizePathForCompare(dir)] ?? source.baseContentHash;
+  }
+  return copyIndex === 0 ? source.baseContentHash : undefined;
 }
 
 export interface SubpathDetectionResult {
@@ -417,11 +436,16 @@ export async function checkUpdates(
       const localVer = sk.source.installedVersion;
       const remoteVer = cached.versionTag;
 
-      const currentInst = sk.instances.find((i) => i.realPath);
-      const localModified =
-        Boolean(sk.source.baseContentHash) &&
-        Boolean(currentInst) &&
-        currentInst!.contentHash !== sk.source.baseContentHash;
+      const localModified = distinctCopies.some((dir, idx) => {
+        const expected = resolveExpectedBaseline(sk.source, dir, idx);
+        if (!expected) return false;
+        const inst = sk.instances.find((i) => i.realPath === dir);
+        const currentHash =
+          inst && inst.contentHash && inst.contentHash !== "BROKEN"
+            ? inst.contentHash
+            : computeSkillContentHash(dir);
+        return currentHash !== expected;
+      });
 
       let sameAsRemote = false;
       if (localRefSha && (localRefSha === remoteTreeSha || localRefSha === cached.commitSha)) {
@@ -527,11 +551,33 @@ export async function applySkillUpdate(
     };
   }
 
-  // Hash-guard across all physical copies
-  if (!options?.force && skill.source.baseContentHash) {
-    for (const dir of realPaths) {
+  // Hash-guard across all physical copies, each against its own recorded baseline.
+  // Legacy bindings only recorded a single base hash (from the primary copy), so
+  // secondary copies without a baseline are skipped instead of false-blocking.
+  if (!options?.force) {
+    for (let idx = 0; idx < realPaths.length; idx++) {
+      const dir = realPaths[idx];
+      const expected = resolveExpectedBaseline(skill.source, dir, idx);
+      if (!expected) {
+        if (skill.source.baseContentHash || skill.source.copyHashes) {
+          logWarn("updater", `no baseline for copy of ${skill.name}; skipping hash guard`, {
+            dir,
+            copyIndex: idx + 1,
+            totalCopies: realPaths.length,
+          });
+        }
+        continue;
+      }
       const currentHash = computeSkillContentHash(dir);
-      if (currentHash !== skill.source.baseContentHash) {
+      if (currentHash !== expected) {
+        logWarn("updater", `hash guard blocked ${skill.name}`, {
+          dir,
+          copyIndex: idx + 1,
+          totalCopies: realPaths.length,
+          expectedHash: expected,
+          currentHash,
+          force: Boolean(options?.force),
+        });
         return {
           skill: skill.name,
           updated: false,
@@ -539,7 +585,7 @@ export async function applySkillUpdate(
           copiesUpdated: 0,
           filesWritten: 0,
           preservedConfigs: [],
-          message: `Blocked: local edits detected in ${dir} (base=${skill.source.baseContentHash}, current=${currentHash}). Pass --force to overwrite (snapshot will still be created).`,
+          message: `Blocked: local edits detected in ${dir} (copy ${idx + 1}/${realPaths.length}, base=${expected}, current=${currentHash}). 确认覆盖请使用强制升级（--force，会先创建快照）。`,
         };
       }
     }
@@ -779,8 +825,9 @@ export async function applySkillUpdate(
     }
   }
 
-  // Persist new baseline hash, tree sha, and version in user registry
-  const newContentHash = computeSkillContentHash(realPaths[0]);
+  // Persist new baseline hash(es), tree sha, and version in user registry
+  const copyHashes = computeCopyHashes(realPaths);
+  const newContentHash = copyHashes[normalizePathForCompare(realPaths[0])] ?? computeSkillContentHash(realPaths[0]);
   const remoteTreeSha = tree.trees.get(subpath) ?? tree.commitSha;
   const reg = readUserRegistry(paths);
   reg.bindings[skill.name] = {
@@ -789,6 +836,7 @@ export async function applySkillUpdate(
     branch: skill.source.branch,
     channel,
     baseContentHash: newContentHash,
+    copyHashes,
     lastTreeSha: remoteTreeSha,
     lastVersion: tree.versionTag,
     updatedAt: new Date().toISOString(),

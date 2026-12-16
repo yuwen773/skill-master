@@ -3,7 +3,7 @@ import path from "node:path";
 import type { RollbackResult, SnapshotRecord, UnifiedSkill } from "../types.js";
 import { computeSkillContentHash, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
 import { normalizePathForCompare, type RuntimePaths } from "./paths.js";
-import { readUserRegistry, writeUserRegistry } from "./sources.js";
+import { readUserRegistry, refreshBindingBaselines, writeUserRegistry } from "./sources.js";
 
 export interface SnapshotMetaFile {
   id: string;
@@ -454,7 +454,7 @@ export function rollbackSkillSnapshot(
   // 6. Sync registry baseline hash/version if skill has a registry entry
   const reg = readUserRegistry(paths);
   if (reg.bindings[snap.skill]) {
-    reg.bindings[snap.skill].baseContentHash = computeSkillContentHash(targetDir);
+    refreshBindingBaselines(reg.bindings[snap.skill], [targetDir]);
     if (snap.fromVersion) {
       reg.bindings[snap.skill].lastVersion = snap.fromVersion;
     }

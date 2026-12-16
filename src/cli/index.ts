@@ -21,7 +21,7 @@ import { installSkillFromGitHub, previewSkillInstall } from "../core/installer.j
 import { getKnownAgentIds, getRuntimePaths, type RuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
 import { listSnapshots, planRollback, rollbackSkillSnapshot } from "../core/snapshots.js";
-import { bindUserSource, getUserBinding, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
+import { bindUserSource, computeCopyHashes, getUserBinding, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
 import { fixSafeLintDefectWithSnapshot } from "../core/doctor.js";
 import { describeError, getLogFilePath, initLogger, logError, logWarn } from "../core/logger.js";
 import { stashSkill, unstashSkill } from "../core/stash.js";
@@ -642,14 +642,17 @@ async function main(): Promise<void> {
           }
           const chosen = topList[pick - 1];
           const sk = report.skills.find((s) => s.name === r.skill);
-          const realDir = sk?.instances.find((i) => i.realPath)?.realPath;
-          const baseHash = realDir ? computeSkillContentHash(realDir) : undefined;
+          const realDirs = sk
+            ? Array.from(new Set(sk.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p))))
+            : [];
+          const baseHash = realDirs[0] ? computeSkillContentHash(realDirs[0]) : undefined;
+          const copyHashes = computeCopyHashes(realDirs);
           let subpath = chosen.subpath ?? "";
           if (!chosen.subpathVerified) {
             const det = await detectSkillSubpathInRepo(chosen.repo, r.skill);
             if (det.matchedSubpath !== null) subpath = det.matchedSubpath;
           }
-          bindUserSource(paths, r.skill, chosen.repo, subpath, undefined, baseHash);
+          bindUserSource(paths, r.skill, chosen.repo, subpath, undefined, baseHash, undefined, copyHashes);
           boundCount++;
           console.log(`  [BOUND] ${r.skill} -> ${chosen.repo}${subpath ? "/" + subpath : " (root)"}`);
         }
@@ -694,13 +697,16 @@ async function main(): Promise<void> {
       }
       const report = scanWorkspace(paths);
       const found = report.skills.find((s) => s.name === skillName);
-      const realDir = found?.instances.find((i) => i.realPath)?.realPath;
-      const baseHash = realDir ? computeSkillContentHash(realDir) : undefined;
+      const realDirs = found
+        ? Array.from(new Set(found.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p))))
+        : [];
+      const baseHash = realDirs[0] ? computeSkillContentHash(realDirs[0]) : undefined;
+      const copyHashes = computeCopyHashes(realDirs);
       const previousBinding = getUserBinding(paths, skillName);
       if (previousBinding?.repo && !asJson) {
         console.log(`Replacing existing binding: ${previousBinding.repo}${previousBinding.subpath ? "/" + previousBinding.subpath : ""} -> ${parsed.repo}`);
       }
-      const binding = bindUserSource(paths, skillName, parsed.repo, subpath, branch, baseHash);
+      const binding = bindUserSource(paths, skillName, parsed.repo, subpath, branch, baseHash, undefined, copyHashes);
       if (asJson) {
         console.log(JSON.stringify({ ok: true, binding, previousBinding }, null, 2));
       } else {

@@ -3,8 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseArgs } from "../src/cli/index.js";
-import { getRuntimePaths } from "../src/core/paths.js";
+import { computeSkillContentHash } from "../src/core/hash.js";
+import { getRuntimePaths, normalizePathForCompare } from "../src/core/paths.js";
 import { scanWorkspace } from "../src/core/scanner.js";
+import { computeCopyHashes, readUserRegistry } from "../src/core/sources.js";
 import { createSkillSnapshot, planRollback } from "../src/core/snapshots.js";
 import { stashSkill } from "../src/core/stash.js";
 import { applySkillUpdate } from "../src/core/updater.js";
@@ -163,6 +165,105 @@ describe("updater true-sync & risk gate (batch1)", () => {
     const allowed = await applySkillUpdate(fakeSkill(dir), paths, { riskAcknowledged: true });
     expect(allowed.updated).toBe(true);
     expect(fs.existsSync(path.join(dir, "evil.sh"))).toBe(true);
+  });
+
+  function fakeMultiCopySkill(
+    primary: string,
+    secondary: string,
+    source: Partial<UnifiedSkill["source"]> = {}
+  ): UnifiedSkill {
+    const inst = (agent: "claude" | "agents", dir: string, status: "active" | "stashed") => ({
+      name: "demo",
+      agent,
+      path: dir,
+      realPath: dir,
+      status,
+      isLink: false,
+      isBrokenLink: false,
+      hasSkillMd: true,
+      hasScripts: false,
+      scriptFiles: [],
+      lineCount: 1,
+      contentHash: computeSkillContentHash(dir),
+      frontmatter: {},
+      descriptionLength: 0,
+      mtimeMs: 0,
+    });
+    return {
+      name: "demo",
+      description: "",
+      owner: "github-bound",
+      visibility: "auto",
+      hasScripts: false,
+      scriptFiles: [],
+      lineCount: 1,
+      activeAgents: ["claude"],
+      stashedAgents: ["agents"],
+      defects: [],
+      instances: [inst("claude", primary, "active"), inst("agents", secondary, "stashed")],
+      source: { kind: "github", provider: "user-registry", repo: "owner/repo", subpath: "", channel: "stable", ...source },
+    } as unknown as UnifiedSkill;
+  }
+
+  it("does not false-block multi-copy skills whose legacy binding only baselined the primary copy", async () => {
+    mockGithubFetch([{ path: "SKILL.md", content: "---\nname: demo\n---\nNew upstream\n" }]);
+    const home = makeTempHome();
+    const paths = getRuntimePaths(home);
+    const primary = path.join(paths.agentDirs.claude, "demo");
+    const secondary = path.join(paths.stashDir, "agents", "demo");
+    writeFile(path.join(primary, "SKILL.md"), "---\nname: demo\n---\nClaude flavor\n");
+    writeFile(path.join(secondary, "SKILL.md"), "---\nname: demo\n---\nCodex flavor\n");
+    const base = computeSkillContentHash(primary);
+
+    const res = await applySkillUpdate(
+      fakeMultiCopySkill(primary, secondary, { baseContentHash: base }),
+      paths,
+      {}
+    );
+    expect(res.updated).toBe(true);
+    expect(res.copiesUpdated).toBe(2);
+    expect(fs.readFileSync(path.join(primary, "SKILL.md"), "utf8")).toContain("New upstream");
+    expect(fs.readFileSync(path.join(secondary, "SKILL.md"), "utf8")).toContain("New upstream");
+
+    const binding = readUserRegistry(paths).bindings.demo;
+    expect(binding?.copyHashes?.[normalizePathForCompare(primary)]).toBe(computeSkillContentHash(primary));
+    expect(binding?.copyHashes?.[normalizePathForCompare(secondary)]).toBe(computeSkillContentHash(secondary));
+  });
+
+  it("guards each copy against its own baseline and blocks edits to a secondary copy", async () => {
+    mockGithubFetch([{ path: "SKILL.md", content: "---\nname: demo\n---\nUpstream v2\n" }]);
+    const home = makeTempHome();
+    const paths = getRuntimePaths(home);
+    const primary = path.join(paths.agentDirs.claude, "demo");
+    const secondary = path.join(paths.stashDir, "agents", "demo");
+    writeFile(path.join(primary, "SKILL.md"), "---\nname: demo\n---\nClaude flavor\n");
+    writeFile(path.join(secondary, "SKILL.md"), "---\nname: demo\n---\nCodex flavor\n");
+    const initialHashes = computeCopyHashes([primary, secondary]);
+
+    const first = await applySkillUpdate(
+      fakeMultiCopySkill(primary, secondary, {
+        baseContentHash: initialHashes[normalizePathForCompare(primary)],
+        copyHashes: initialHashes,
+      }),
+      paths,
+      {}
+    );
+    expect(first.updated).toBe(true);
+
+    const binding = readUserRegistry(paths).bindings.demo!;
+    writeFile(path.join(secondary, "SKILL.md"), "---\nname: demo\n---\nLocally edited\n");
+    const blocked = await applySkillUpdate(
+      fakeMultiCopySkill(primary, secondary, {
+        baseContentHash: binding.baseContentHash,
+        copyHashes: binding.copyHashes,
+      }),
+      paths,
+      {}
+    );
+    expect(blocked.updated).toBe(false);
+    expect(blocked.message).toContain("copy 2/2");
+    expect(blocked.message).toContain(secondary);
+    expect(fs.readFileSync(path.join(secondary, "SKILL.md"), "utf8")).toContain("Locally edited");
   });
 });
 

@@ -69,6 +69,7 @@ export interface SourceInfo {
   installedHash?: string;  // git tree sha or commit sha at install time
   installedVersion?: string; // e.g. "2.4.1" or "v2.6.0"
   baseContentHash?: string;// local normalized content hash at last sync/update
+  copyHashes?: Record<string, string>; // per-copy baselines keyed by normalized real path
   installedAt?: string;
 }
 
@@ -200,6 +201,7 @@ export interface UserSourceBinding {
   branch?: string;
   channel?: UpdateChannel;
   baseContentHash?: string;
+  copyHashes?: Record<string, string>; // per-copy baselines keyed by normalized real path
   lastTreeSha?: string;
   lastVersion?: string;
   updatedAt: string;

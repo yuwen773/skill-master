@@ -18,6 +18,7 @@ import { isValidSkillName } from "../core/skill-name.js";
 import { listSnapshots, planRollback, rollbackSkillSnapshot } from "../core/snapshots.js";
 import {
   bindUserSource,
+  computeCopyHashes,
   getUserBinding,
   parseGithubInput,
   restoreUserBinding,
@@ -317,10 +318,13 @@ export async function startWebServer(
           }
 
           const found = report.skills.find((s) => s.name === name);
-          const realDir = found?.instances.find((i) => i.realPath)?.realPath;
-          const baseHash = realDir ? computeSkillContentHash(realDir) : undefined;
+          const realDirs = found
+            ? Array.from(new Set(found.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p))))
+            : [];
+          const baseHash = realDirs[0] ? computeSkillContentHash(realDirs[0]) : undefined;
+          const copyHashes = computeCopyHashes(realDirs);
           previousBindings.push({ name, binding: getUserBinding(paths, name) });
-          const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash);
+          const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash, undefined, copyHashes);
           bound.push({ name, repo: binding.repo!, subpath: binding.subpath ?? "" });
         }
 
@@ -374,10 +378,13 @@ export async function startWebServer(
 
         const report = scanWorkspace(paths);
         const found = report.skills.find((s) => s.name === name);
-        const realDir = found?.instances.find((i) => i.realPath)?.realPath;
-        const baseHash = realDir ? computeSkillContentHash(realDir) : undefined;
+        const realDirs = found
+          ? Array.from(new Set(found.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p))))
+          : [];
+        const baseHash = realDirs[0] ? computeSkillContentHash(realDirs[0]) : undefined;
+        const copyHashes = computeCopyHashes(realDirs);
         const previousBinding = getUserBinding(paths, name);
-        const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash);
+        const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash, undefined, copyHashes);
         sendJson(res, 200, { ok: true, binding, previousBinding, detectReason, report: scanWorkspace(paths) });
         return;
       }

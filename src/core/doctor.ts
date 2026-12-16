@@ -11,7 +11,7 @@ import type {
 import { computeSkillContentHash, isNoisePath, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
 import type { RuntimePaths } from "./paths.js";
 import { createSkillSnapshot } from "./snapshots.js";
-import { readUserRegistry, writeUserRegistry } from "./sources.js";
+import { readUserRegistry, refreshBindingBaselines, writeUserRegistry } from "./sources.js";
 
 const cliCache = new Map<string, boolean>();
 
@@ -624,7 +624,7 @@ export function fixSafeLintDefectWithSnapshot(
     if (binding) {
       const firstDir = dirs[0];
       if (firstDir) {
-        binding.baseContentHash = computeSkillContentHash(firstDir);
+        refreshBindingBaselines(binding, dirs);
         binding.updatedAt = new Date().toISOString();
         writeUserRegistry(paths, reg);
         refreshedBindings.push(skillName);

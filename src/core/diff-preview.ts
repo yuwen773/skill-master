@@ -8,7 +8,7 @@ import type {
   UpdateDiffPreview,
 } from "../types.js";
 import { computeSkillContentHash, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
-import { fetchRepoTree, getGitHubToken } from "./updater.js";
+import { fetchRepoTree, getGitHubToken, resolveExpectedBaseline } from "./updater.js";
 import { encodeGithubPath, resolveContainedRemotePath } from "./remote-path.js";
 import { fetchWithRetry, isTimeoutError } from "./fetch-with-retry.js";
 
@@ -590,9 +590,14 @@ export async function previewSkillUpdate(skill: UnifiedSkill): Promise<UpdateDif
 
   const { files, risks } = buildUpdateDiffFromMaps(localFiles, remoteFiles);
 
-  const localModified =
-    Boolean(skill.source.baseContentHash) &&
-    computeSkillContentHash(realDir) !== skill.source.baseContentHash;
+  const allRealDirs = Array.from(
+    new Set(skill.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p)))
+  );
+  const localModified = allRealDirs.some((dir, idx) => {
+    const expected = resolveExpectedBaseline(skill.source, dir, idx);
+    if (!expected) return false;
+    return computeSkillContentHash(dir) !== expected;
+  });
 
   const summary = {
     added: files.filter((f) => f.status === "added").length,

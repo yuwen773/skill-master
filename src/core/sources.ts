@@ -9,7 +9,8 @@ import type {
   UserRegistry,
   UserSourceBinding,
 } from "../types.js";
-import type { RuntimePaths } from "./paths.js";
+import { normalizePathForCompare, type RuntimePaths } from "./paths.js";
+import { computeSkillContentHash } from "./hash.js";
 import { backupCorruptFile, writeFileAtomicSync } from "./atomic-write.js";
 
 interface LockEntry {
@@ -76,6 +77,25 @@ export function writeUserRegistry(paths: RuntimePaths, registry: UserRegistry): 
   writeFileAtomicSync(paths.registryPath, JSON.stringify(registry, null, 2) + "\n");
 }
 
+export function computeCopyHashes(dirs: string[]): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const dir of dirs) {
+    if (!dir) continue;
+    map[normalizePathForCompare(dir)] = computeSkillContentHash(dir);
+  }
+  return map;
+}
+
+/** Refresh stored baselines after Skill Master itself mutates copy contents. */
+export function refreshBindingBaselines(binding: UserSourceBinding, dirs: string[]): void {
+  if (dirs.length === 0) return;
+  const hashes = computeCopyHashes(dirs);
+  if (binding.copyHashes) {
+    binding.copyHashes = { ...binding.copyHashes, ...hashes };
+  }
+  binding.baseContentHash = computeSkillContentHash(dirs[0]);
+}
+
 export function bindUserSource(
   paths: RuntimePaths,
   skillName: string,
@@ -83,7 +103,8 @@ export function bindUserSource(
   subpath = "",
   branch?: string,
   baseContentHash?: string,
-  channel?: UpdateChannel
+  channel?: UpdateChannel,
+  copyHashes?: Record<string, string>
 ): UserSourceBinding {
   const repo = normalizeGithubRepo(repoInput);
   if (!repo) {
@@ -97,6 +118,7 @@ export function bindUserSource(
     branch: branch || existing?.branch,
     channel: channel ?? existing?.channel ?? "stable",
     baseContentHash: baseContentHash ?? existing?.baseContentHash,
+    copyHashes: copyHashes ?? existing?.copyHashes,
     lastTreeSha: existing?.lastTreeSha,
     lastVersion: existing?.lastVersion,
     updatedAt: new Date().toISOString(),
@@ -311,6 +333,7 @@ export function resolveOwnerAndSource(
         installedHash: userBinding?.lastTreeSha ?? lock.skillFolderHash,
         installedVersion,
         baseContentHash: userBinding?.baseContentHash,
+        copyHashes: userBinding?.copyHashes,
         installedAt: lock.installedAt,
       },
     };
@@ -338,6 +361,7 @@ export function resolveOwnerAndSource(
         installedHash: userBinding?.lastTreeSha ?? smRow?.source_revision ?? undefined,
         installedVersion,
         baseContentHash: userBinding?.baseContentHash,
+        copyHashes: userBinding?.copyHashes,
       },
     };
   }
@@ -357,6 +381,7 @@ export function resolveOwnerAndSource(
         installedHash: userBinding?.lastTreeSha,
         installedVersion,
         baseContentHash: userBinding?.baseContentHash,
+        copyHashes: userBinding?.copyHashes,
       },
     };
   }
