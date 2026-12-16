@@ -123,6 +123,64 @@ const state = {
 };
 
 const UPDATE_CACHE_TTL_MS = 10 * 60 * 1000;
+const ROUTE_VIEWS = new Set(["skills", "stashed", "heatmap", "updates", "doctor", "install"]);
+let lastHandledHash = "";
+
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function parseHashRoute(hash = typeof location !== "undefined" ? location.hash : "") {
+  const raw = String(hash || "").replace(/^#\/?/, "");
+  const parts = raw.split("/").map(safeDecodeURIComponent).filter(Boolean);
+  const view = ROUTE_VIEWS.has(parts[0]) ? parts[0] : null;
+  let agent;
+  let updatesSegment;
+  if (view === "skills" && parts[1] && /^[A-Za-z0-9_-]+$/.test(parts[1])) {
+    agent = parts[1];
+  }
+  if (view === "updates") {
+    updatesSegment = parts[1] === "snapshots" ? "snapshots" : "updates";
+  }
+  return { view, agent, updatesSegment };
+}
+
+function buildRouteHash() {
+  if (state.view === "skills") {
+    return state.agent && state.agent !== "all" ? `#/skills/${state.agent}` : "#/skills";
+  }
+  if (state.view === "updates") {
+    return state.updatesSegment === "snapshots" ? "#/updates/snapshots" : "#/updates";
+  }
+  return `#/${state.view}`;
+}
+
+function syncRouteHash(mode = "replace") {
+  const hash = buildRouteHash();
+  try {
+    if (typeof location !== "undefined" && location.hash === hash) {
+      lastHandledHash = hash;
+      return;
+    }
+    if (mode === "push") history.pushState(null, "", hash);
+    else history.replaceState(null, "", hash);
+    lastHandledHash = hash;
+  } catch {}
+}
+
+// Restore the last visited view from the URL hash so a refresh keeps the user
+// where they were (view + agent space + updates segment).
+(function applyInitialHashRoute() {
+  const route = parseHashRoute();
+  if (route.view) state.view = route.view;
+  if (route.agent) state.agent = route.agent;
+  if (route.updatesSegment) state.updatesSegment = route.updatesSegment;
+  lastHandledHash = typeof location !== "undefined" ? location.hash : "";
+})();
 
 const ICON_CHEVRON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`;
 const ICON_CHECK_CIRCLE = `<span class="inline-status-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg></span>`;
@@ -1812,8 +1870,13 @@ function renderSingleUpdateCard(u) {
   `;
 }
 
-function setUpdatesSegment(segment) {
-  state.updatesSegment = segment === "snapshots" ? "snapshots" : "updates";
+function setUpdatesSegment(segment, opts = {}) {
+  const nextSegment = segment === "snapshots" ? "snapshots" : "updates";
+  const changed = state.updatesSegment !== nextSegment;
+  state.updatesSegment = nextSegment;
+  if (changed && !opts.fromHash && !opts.skipHash && state.view === "updates") {
+    syncRouteHash("push");
+  }
   document.querySelectorAll("#updates-segment-tabs .arc-tab").forEach((tab) => {
     const active = tab.dataset.updatesSegment === state.updatesSegment;
     tab.classList.toggle("active", active);
@@ -2811,10 +2874,13 @@ function animateHeatmapBars() {
   });
 }
 
-function switchView(viewName) {
+function switchView(viewName, opts = {}) {
   closeMobileMenu(true);
   const prevView = state.view;
   state.view = viewName;
+  if (!opts.fromHash && !opts.skipHash) {
+    syncRouteHash(prevView !== viewName ? "push" : "replace");
+  }
   if (prevView !== viewName) {
     state.selected.clear();
     const chkAll = $("#check-all");
@@ -3952,6 +4018,7 @@ function selectAgentSpace(agent, targetView = "skills") {
   );
   if (targetView) switchView(targetView);
   else {
+    syncRouteHash("replace");
     renderHeaderMetaAndFilters();
     renderSkillsList();
   }
@@ -4147,6 +4214,7 @@ $("#updates-segment-tabs")?.addEventListener("keydown", (e) => {
   setUpdatesSegment(target.dataset.updatesSegment);
   target.focus();
 });
+setUpdatesSegment(state.updatesSegment, { skipHash: true });
 
 $("#group-mode-toggle").addEventListener("click", (e) => {
   const btn = e.target.closest(".arc-tab");
@@ -4897,8 +4965,26 @@ window.addEventListener("unhandledrejection", (e) => {
   if (msg) showToast(`页面请求异常：${msg}`);
 });
 
+function handleRouteHashChange() {
+  if (typeof location === "undefined" || location.hash === lastHandledHash) return;
+  lastHandledHash = location.hash;
+  const route = parseHashRoute();
+  if (!route.view) return;
+  if (route.agent) state.agent = route.agent;
+  if (route.updatesSegment) state.updatesSegment = route.updatesSegment;
+  switchView(route.view, { fromHash: true });
+}
+window.addEventListener("hashchange", handleRouteHashChange);
+window.addEventListener("popstate", handleRouteHashChange);
+
 initPersistedAppearance();
-loadScan().catch((err) => {
-  if (!state.report) renderInitialLoadError(err);
-  showToast(`加载失败：${err.message}`);
-});
+syncRouteHash("replace");
+loadScan()
+  .then(() => {
+    syncRouteHash("replace");
+    switchView(state.view, { skipHash: true });
+  })
+  .catch((err) => {
+    if (!state.report) renderInitialLoadError(err);
+    showToast(`加载失败：${err.message}`);
+  });
