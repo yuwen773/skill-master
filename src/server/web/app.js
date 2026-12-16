@@ -33,8 +33,8 @@ function getAgentMeta(id) {
 }
 
 function getAgentSpaceTitle(id) {
-  if (!id || id === "all") return "全部空间";
-  return `${getAgentMeta(id).label} 空间`;
+  if (!id || id === "all") return "全部工具";
+  return getAgentMeta(id).label;
 }
 
 function formatAgentTooltip(agent) {
@@ -180,7 +180,12 @@ function syncRouteHash(mode = "replace") {
 // where they were (view + agent space + updates segment).
 (function applyInitialHashRoute() {
   const route = parseHashRoute();
-  if (route.view) state.view = route.view;
+  if (route.view === "stashed") {
+    state.view = "skills";
+    state.filter = "stashed";
+  } else if (route.view) {
+    state.view = route.view;
+  }
   if (route.agent) state.agent = route.agent;
   if (route.updatesSegment) state.updatesSegment = route.updatesSegment;
   lastHandledHash = typeof location !== "undefined" ? location.hash : "";
@@ -756,9 +761,9 @@ function renderAll() {
 function updateCanvasTitle() {
   const custom = VIEW_TITLES[state.view];
   let nextTitle = custom ?? getAgentSpaceTitle(state.agent);
-  // Non-skills views always show global data; say so when a space is selected.
+  // Non-skills views always show global data; say so when an agent is selected.
   if (custom && state.agent !== "all" && state.view !== "skills") {
-    nextTitle = `${custom}（全部空间）`;
+    nextTitle = `${custom}（全部工具）`;
   }
   const mobileTitle = $("#mobile-page-title");
   if (mobileTitle) mobileTitle.textContent = nextTitle;
@@ -866,6 +871,12 @@ function updateCanvasActions() {
   chkBtn.hidden = !(v === "updates" || (v === "skills" && !isEmptyAgentSpace));
   chkBtn.className = v === "updates" && availCount === 0 ? "pill-btn primary" : "pill-btn";
 
+  const installBtn = $("#btn-open-install");
+  if (installBtn) {
+    installBtn.hidden = !(v === "skills" || v === "install");
+    installBtn.textContent = v === "install" ? "← 返回技能库" : "＋ 添加技能";
+  }
+
   refreshBtn.hidden = v === "install";
 }
 
@@ -913,7 +924,7 @@ function renderDetectedAgentSpaces() {
           </span>
           <span class="fav-cnt" id="side-agent-all">${activeUnique}</span>
         </div>
-        <span class="fav-name">全部空间</span>
+        <span class="fav-name">全部工具</span>
       </button>
     ` +
     primary
@@ -974,7 +985,7 @@ function renderHeaderMetaAndFilters() {
 
   const stashTab = document.querySelector('#status-filters .arc-tab[data-filter="stashed"]');
   if (stashTab) {
-    stashTab.hidden = scope.stashedCount === 0 && state.filter !== "stashed";
+    stashTab.hidden = false;
     stashTab.textContent = scope.stashedCount > 0 ? `已暂存 (${scope.stashedCount})` : "已暂存";
   }
 
@@ -1012,12 +1023,7 @@ function renderSidebarAndHeader() {
   setCounterText($("#nav-count-skills"), s.totalUnique);
   renderDetectedAgentSpaces();
 
-  const globalStashedCount = state.report.skills.filter((sk) => sk.stashedAgents.length > 0).length;
   const globalDefectsCount = s.defectsHigh + s.defectsMedium + s.defectsLow;
-
-  const stashedNav = $("#nav-count-stashed");
-  setCounterText(stashedNav, globalStashedCount);
-  stashedNav.hidden = globalStashedCount === 0;
 
   const availCount = state.updates.filter((u) => u.status === "update-available").length;
   const updNav = $("#nav-count-updates");
@@ -1149,7 +1155,7 @@ function renderWhisperStrip() {
   const textEl = $("#whisper-text");
   const actBtn = $("#whisper-action");
 
-  if (state.view === "stashed") {
+  if (state.view === "stashed" || (state.view === "skills" && state.filter === "stashed")) {
     strip.hidden = true;
     return;
   }
@@ -1193,9 +1199,8 @@ function renderWhisperStrip() {
 function getFilteredSkills() {
   if (!state.report) return [];
   const q = state.search.trim().toLowerCase();
-  const isStashedView = state.view === "stashed";
-  const effectiveAgent = isStashedView ? "all" : state.agent;
-  const effectiveFilter = isStashedView ? "stashed" : state.filter;
+  const effectiveAgent = state.agent;
+  const effectiveFilter = state.filter;
 
   const list = state.report.skills.filter((sk) => {
     if (effectiveAgent !== "all") {
@@ -1228,9 +1233,7 @@ function getFilteredSkills() {
     return true;
   });
 
-  if (isStashedView) {
-    list.sort((a, b) => (a.activeAgents.length === 0 ? 0 : 1) - (b.activeAgents.length === 0 ? 0 : 1) || a.name.localeCompare(b.name));
-  } else if (state.sort === "active-first") {
+  if (state.sort === "active-first") {
     list.sort((a, b) => {
       const aOn = effectiveAgent === "all" ? a.activeAgents.length > 0 : a.activeAgents.includes(effectiveAgent);
       const bOn = effectiveAgent === "all" ? b.activeAgents.length > 0 : b.activeAgents.includes(effectiveAgent);
@@ -1301,13 +1304,8 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
   const selected = state.selected.has(sk.name);
   const inspecting = state.drawerSkill === sk.name;
   const isChecked = selected ? "checked" : "";
-  const isStashedView = state.view === "stashed";
-  const isOn = isStashedView
-    ? false
-    : state.agent === "all"
-      ? sk.activeAgents.length > 0
-      : sk.activeAgents.includes(state.agent);
-  const isPartiallyStashed = isStashedView && sk.activeAgents.length > 0 && sk.stashedAgents.length > 0;
+  const isOn =
+    state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent);
 
   const triggerBadge =
     sk.visibility === "slash-only"
@@ -1318,7 +1316,7 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
     ? `<span class="pill warn" title="包含 ${sk.scriptFiles.length} 个可执行脚本，运行时会使用当前工具的终端权限">含脚本·${sk.scriptFiles.length}<span class="sr-only">，包含可执行脚本，运行时会使用当前工具的终端权限</span></span>`
     : "";
 
-  const scopedAgent = isStashedView ? "all" : state.agent;
+  const scopedAgent = state.agent;
   const scopedHits = getScopedHits(sk, scopedAgent);
   const scopedAgentLabel = scopedAgent !== "all" ? getAgentMeta(scopedAgent).label : "";
   const usageStat =
@@ -1326,7 +1324,7 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
       ? scopedHits > 0
         ? scopedAgent === "all"
           ? `<span class="row-stat" title="近 30 天实际触发 ${scopedHits} 次（${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）">30天 ${scopedHits}次<span class="sr-only">（近 30 天实际触发 ${scopedHits} 次，共 ${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）</span></span>`
-          : `<span class="row-stat" title="近 30 天在 ${esc(scopedAgentLabel)} 中触发 ${scopedHits} 次（全空间共 ${sk.hits30d ?? scopedHits} 次）">30天 ${scopedHits}次<span class="sr-only">（近 30 天在 ${esc(scopedAgentLabel)} 中触发 ${scopedHits} 次，全空间共 ${sk.hits30d ?? scopedHits} 次）</span></span>`
+          : `<span class="row-stat" title="近 30 天在 ${esc(scopedAgentLabel)} 中触发 ${scopedHits} 次（全部工具共 ${sk.hits30d ?? scopedHits} 次）">30天 ${scopedHits}次<span class="sr-only">（近 30 天在 ${esc(scopedAgentLabel)} 中触发 ${scopedHits} 次，全部工具共 ${sk.hits30d ?? scopedHits} 次）</span></span>`
         : `<span class="row-stat is-cold" title="${scopedAgent === "all" ? "近 30 天未使用" : `近 30 天在 ${esc(scopedAgentLabel)} 中未使用`}">30天 未用<span class="sr-only">（${scopedAgent === "all" ? "近 30 天未使用" : `近 30 天在 ${esc(scopedAgentLabel)} 中未使用`}）</span></span>`
       : "";
 
@@ -1337,7 +1335,7 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
       : "";
 
   const scopedDefects =
-    !isStashedView && state.agent !== "all"
+    state.agent !== "all"
       ? sk.defects.filter((d) => d.agent === state.agent)
       : sk.defects;
   const defectBadge =
@@ -1366,18 +1364,13 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
 
   const switchScopeLabel = state.agent === "all" ? "全部工具" : getAgentMeta(state.agent).label;
   const switchMultiCopy = state.agent === "all" && sk.activeAgents.length + sk.stashedAgents.length > 1;
-  const actionControls = isStashedView
-    ? `
-      <span class="row-status-tag">${isPartiallyStashed ? "部分暂存" : "已暂存"}</span>
-      <button type="button" class="btn btn-ok btn-sm" data-restore-stashed="${esc(sk.name)}" title="恢复此技能所有已暂存的 AI 工具副本">恢复</button>
-    `
-    : `
+  const actionControls = `
       ${switchMultiCopy ? `<span class="row-status-tag">全部工具</span>` : !isOn ? `<span class="row-status-tag">已暂存</span>` : ""}
       <button type="button" class="arc-switch" role="switch" aria-checked="${isOn}" aria-label="在${esc(switchScopeLabel)}中启用 ${esc(sk.name)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}" title="${isOn ? `点击暂存（不删文件，随时恢复）${switchMultiCopy ? "，作用于全部工具副本" : ""}` : "点击恢复启用"}"></button>
     `;
 
   return `
-    <div class="arc-row ${isOn || isPartiallyStashed ? "" : "is-paused"} ${selected ? "is-selected" : ""} ${inspecting ? "is-inspecting" : ""}" data-open-drawer="${esc(sk.name)}">
+    <div class="arc-row ${isOn ? "" : "is-paused"} ${selected ? "is-selected" : ""} ${inspecting ? "is-inspecting" : ""}" data-open-drawer="${esc(sk.name)}">
       <input type="checkbox" class="row-check" data-name="${esc(sk.name)}" ${isChecked} aria-label="选择技能 ${esc(sk.name)}" />
       <div class="row-main">
         <div class="row-top">
@@ -1428,22 +1421,21 @@ function renderSkillsList() {
   syncSelectionToVisible(rows);
   const container = $("#skills-list");
   container.removeAttribute("aria-busy");
-  const isStashedView = state.view === "stashed";
-  const isEmptyAgentSpace = !isStashedView && scope.isScoped && scope.totalCount === 0;
+  const isStashedFilter = state.filter === "stashed";
+  const isEmptyAgentSpace = scope.isScoped && scope.totalCount === 0;
 
-  const isEmptyStashed = isStashedView && scope.stashedCount === 0;
-  $("#skills-subbar").hidden = isEmptyAgentSpace || isEmptyStashed;
+  $("#skills-subbar").hidden = isEmptyAgentSpace;
   const listHeaderEl = $("#view-skills .list-header");
-  if (listHeaderEl) listHeaderEl.hidden = isEmptyAgentSpace || isEmptyStashed;
-  $("#status-filters").hidden = isStashedView;
-  $("#sort-select-wrap").hidden = isStashedView;
-  $("#stashed-intro").hidden = !isStashedView;
+  if (listHeaderEl) listHeaderEl.hidden = isEmptyAgentSpace;
+  $("#stashed-intro").hidden = !isStashedFilter;
+  const skillsLead = $("#skills-lead");
+  if (skillsLead) skillsLead.hidden = isStashedFilter;
   $("#list-meta").textContent = `共 ${rows.length} 个技能 · 点击行查看详情`;
 
   const scopedStashedNames = scope.skills
     .filter((s) => (scope.isScoped ? s.stashedAgents.includes(scope.agentId) : s.stashedAgents.length > 0))
     .map((s) => s.name);
-  $("#btn-restore-all-stashed").hidden = !((state.filter === "stashed" || isStashedView) && scopedStashedNames.length > 0);
+  $("#btn-restore-all-stashed").hidden = !(isStashedFilter && scopedStashedNames.length > 0);
 
   const coldActiveNames = scope.coldActive.map((s) => s.name);
   const stashColdBtn = $("#btn-stash-all-cold");
@@ -1455,11 +1447,11 @@ function renderSkillsList() {
   stashColdBtn.textContent = `一键暂存全部未用 (${coldActiveNames.length})`;
 
   if (rows.length === 0) {
-    if (!isStashedView && state.report.summary.totalUnique === 0 && !state.search.trim()) {
+    if (!isStashedFilter && state.report.summary.totalUnique === 0 && !state.search.trim()) {
       container.innerHTML = `
         <div class="empty-state empty-state-install">
-          <p class="empty-state-title">还没发现任何技能 — 从安装第一个开始</p>
-          <p class="empty-state-sub">Skill Master 会自动扫描本机各 AI 工具的技能目录（见左侧空间列表），并把停用的技能收进暂存柜统一管理。当前所有目录都是空的，可以先搜索安装一个，或点「重新扫描」刷新。</p>
+          <p class="empty-state-title">还没发现任何技能 — 从添加第一个开始</p>
+          <p class="empty-state-sub">Skill Master 会自动扫描本机各 AI 工具的技能目录（见左侧工具列表），并把停用的技能暂存起来统一管理（不删文件）。当前所有目录都是空的，可以先搜索安装一个，或点「重新扫描」刷新。</p>
           <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
             <button type="button" class="btn btn-primary btn-sm" data-install-for-agent="agents">安装技能</button>
             <button type="button" class="btn btn-secondary btn-sm" data-retry-scan="1">重新扫描</button>
@@ -1475,16 +1467,16 @@ function renderSkillsList() {
       const dirNote = rec?.skillsDir ? `，技能目录：<code>${esc(rec.skillsDir)}</code>` : "";
       container.innerHTML = `
         <div class="empty-state empty-state-install">
-          <p class="empty-state-title">${esc(meta.label)} 空间目前还没有技能</p>
+          <p class="empty-state-title">${esc(meta.label)} 里目前还没有技能</p>
           <p class="empty-state-sub">已自动发现本机安装${sigs ? `（${esc(sigs)}）` : ""}${dirNote}</p>
           <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
             <button type="button" class="btn btn-primary btn-sm" data-install-for-agent="${esc(scope.agentId)}">安装技能到 ${esc(meta.label)}</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-goto-all-spaces="1">查看全部空间</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-goto-all-spaces="1">查看全部工具</button>
           </div>
         </div>
       `;
-    } else if (isStashedView && !state.search.trim()) {
-      container.innerHTML = `<div class="empty-state">暂存柜是空的。需要暂时停用某个技能时，在技能库关闭它的开关即可安全收进这里。</div>`;
+    } else if (isStashedFilter && !state.search.trim()) {
+      container.innerHTML = `<div class="empty-state">当前没有已暂存的技能。关闭技能开关即可把它暂存到这里，文件不会删除，随时可以恢复。</div>`;
     } else {
       container.innerHTML = `
         <div class="empty-state">
@@ -1527,17 +1519,13 @@ function renderSkillsList() {
   const suiteHtml = suites
     .map(({ key, items }, suiteIdx) => {
       const expanded = state.expandedSuites.has(key);
-      const onCount = isStashedView
-        ? 0
-        : items.filter((sk) =>
-            state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent)
-          ).length;
-      const offCount = isStashedView ? items.length : items.length - onCount;
+      const onCount = items.filter((sk) =>
+        state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent)
+      ).length;
+      const offCount = items.length - onCount;
       const updCount = items.filter((sk) => getUpdateFor(sk.name)?.status === "update-available").length;
       const panelId = `suite-panel-skills-${suiteIdx}`;
-      const suiteSummaryText = isStashedView
-        ? `${items.length} 个已暂存`
-        : `${onCount}/${items.length} 已启用`;
+      const suiteSummaryText = `${onCount}/${items.length} 已启用`;
       return `
         <div class="suite-group ${expanded ? "expanded" : ""}">
           <div class="suite-header" data-toggle-suite="${esc(key)}">
@@ -1552,7 +1540,7 @@ function renderSkillsList() {
               </div>
             </button>
             <div class="suite-head-right">
-              ${!isStashedView && onCount > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-suite-stash="1" data-suite-key="${esc(key)}" data-suite-label="${esc(getSuiteDisplayName(key))}">暂存整套</button>` : ""}
+              ${onCount > 0 ? `<button type="button" class="btn btn-warn btn-sm" data-suite-stash="1" data-suite-key="${esc(key)}" data-suite-label="${esc(getSuiteDisplayName(key))}">暂存整套</button>` : ""}
               ${offCount > 0 ? `<button type="button" class="btn btn-ok btn-sm" data-suite-unstash="1" data-suite-key="${esc(key)}" data-suite-label="${esc(getSuiteDisplayName(key))}">恢复整套</button>` : ""}
             </div>
           </div>
@@ -2467,7 +2455,7 @@ async function openDrawer(skillName) {
       const headline =
         drawerScopeAgent === "all"
           ? `${drawerScopedHits} 次调用（${sk.sessions30d ?? 0} 个会话）`
-          : `${getAgentMeta(drawerScopeAgent).label}：${drawerScopedHits} 次调用 · 全空间 ${sk.hits30d ?? 0} 次（${sk.sessions30d ?? 0} 个会话）`;
+          : `${getAgentMeta(drawerScopeAgent).label}：${drawerScopedHits} 次调用 · 全部工具 ${sk.hits30d ?? 0} 次（${sk.sessions30d ?? 0} 个会话）`;
       const canQuickStash =
         drawerScopedHits === 0 &&
         (drawerScopeAgent === "all"
@@ -2821,13 +2809,15 @@ function closeCmdPalette() {
 function renderCmdList(query) {
   const q = query.trim().toLowerCase();
   const actions = [
+    { id: "view:skills", label: "打开「技能库」查看全部技能", tag: "视图" },
+    { id: "view:updates", label: "打开「升级与回滚」检查更新与快照", tag: "视图" },
     { id: "view:heatmap", label: "打开「调用统计」查看近 30 天使用分布", tag: "视图" },
     { id: "action:telemetry", label: "重新扫描近 30 天本机会话日志", tag: "统计" },
     { id: "action:discover", label: "批量查找未关联技能的 GitHub 仓库", tag: "仓库" },
     { id: "action:check", label: "检查全部技能上游更新", tag: "更新" },
     { id: "view:doctor", label: "打开「健康体检」排查兼容与格式问题", tag: "体检" },
-    { id: "view:install", label: "打开「安装技能」搜索或粘贴 GitHub 链接", tag: "安装" },
-    { id: "view:stashed", label: "打开「暂存柜」查看已暂存技能", tag: "暂存" },
+    { id: "view:install", label: "打开「添加技能」搜索或粘贴 GitHub 链接", tag: "添加" },
+    { id: "view:stashed", label: "在技能库查看已暂存的技能", tag: "暂存" },
     { id: "theme:mist", label: "切换外观：极简银灰（默认浅色）", tag: "外观" },
     { id: "theme:periwinkle", label: "切换外观：雾蓝紫（浅色）", tag: "外观" },
     { id: "theme:sunset", label: "切换外观：暖桃（浅色）", tag: "外观" },
@@ -3221,6 +3211,15 @@ function animateHeatmapBars() {
 
 function switchView(viewName, opts = {}) {
   closeMobileMenu(true);
+  // Legacy "stashed" route/links now land on the skills library with the stashed filter active.
+  if (viewName === "stashed") {
+    state.filter = "stashed";
+    viewName = "skills";
+    document.querySelectorAll("#status-filters .arc-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.filter === "stashed");
+      b.setAttribute("aria-pressed", String(b.dataset.filter === "stashed"));
+    });
+  }
   const prevView = state.view;
   state.view = viewName;
   if (!opts.fromHash && !opts.skipHash) {
@@ -3234,17 +3233,13 @@ function switchView(viewName, opts = {}) {
       chkAll.indeterminate = false;
     }
     updateBatchDock();
-    if ((prevView === "skills" && viewName === "stashed") || (prevView === "stashed" && viewName === "skills")) {
-      state.search = "";
-      const si = $("#search-input");
-      if (si) si.value = "";
-    }
     if (viewName !== "install") {
       state.installTargetAgent = null;
     }
   }
   document.querySelectorAll("#nav-views .arc-nav-item").forEach((n) => {
-    const isActiveView = n.dataset.view === viewName;
+    const isActiveView =
+      n.dataset.view === viewName || (viewName === "install" && n.dataset.view === "skills");
     n.classList.toggle("active", isActiveView);
     if (isActiveView) n.setAttribute("aria-current", "page");
     else n.removeAttribute("aria-current");
@@ -3255,24 +3250,12 @@ function switchView(viewName, opts = {}) {
     t.classList.toggle("active", isActiveTile);
     t.setAttribute("aria-pressed", String(isActiveTile));
   });
-  const showSkillsPanel = viewName === "skills" || viewName === "stashed";
+  const showSkillsPanel = viewName === "skills";
   $("#view-skills").hidden = !showSkillsPanel;
   $("#view-heatmap").hidden = viewName !== "heatmap";
   $("#view-updates").hidden = viewName !== "updates";
   $("#view-doctor").hidden = viewName !== "doctor";
   $("#view-install").hidden = viewName !== "install";
-
-  if (viewName === "stashed") {
-    state.filter = "stashed";
-    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
-      b.classList.toggle("active", b.dataset.filter === "stashed")
-    );
-  } else if (viewName === "skills" && state.filter === "stashed") {
-    state.filter = "all";
-    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
-      b.classList.toggle("active", b.dataset.filter === "all")
-    );
-  }
 
   renderHeaderMetaAndFilters();
 
@@ -3288,10 +3271,7 @@ function switchView(viewName, opts = {}) {
     );
   }
 
-  if (viewName === "stashed") {
-    renderWhisperStrip();
-    renderSkillsList();
-  } else if (viewName === "skills") {
+  if (viewName === "skills") {
     renderWhisperStrip();
     renderSkillsList();
   } else if (viewName === "heatmap") {
@@ -4447,6 +4427,15 @@ $("#meta-goto-updates").addEventListener("click", () => switchView("updates"));
 $("#meta-goto-doctor").addEventListener("click", () => switchView("doctor"));
 
 $("#open-cmd").addEventListener("click", openCmdPalette);
+$("#open-glossary")?.addEventListener("click", () => {
+  const dlg = $("#glossary-dialog");
+  if (dlg && !dlg.open) dlg.showModal();
+});
+$("#glossary-close")?.addEventListener("click", () => $("#glossary-dialog")?.close());
+$("#glossary-close-x")?.addEventListener("click", () => $("#glossary-dialog")?.close());
+$("#glossary-dialog")?.addEventListener("click", (e) => {
+  if (e.target.id === "glossary-dialog") e.target.close();
+});
 $("#cmd-modal").addEventListener("click", (e) => { if (e.target.id === "cmd-modal") closeCmdPalette(); });
 $("#cmd-input").addEventListener("input", (e) => {
   state.cmdActiveIndex = 0;
@@ -4494,7 +4483,7 @@ document.addEventListener("keydown", (e) => {
     if (document.querySelector("dialog[open]")) return;
     e.preventDefault();
     openCmdPalette();
-  } else if (e.key === "/" && !inInput && (state.view === "skills" || state.view === "stashed")) {
+  } else if (e.key === "/" && !inInput && state.view === "skills") {
     e.preventDefault();
     $("#search-input")?.focus();
   } else if (e.key === "Escape") {
@@ -4666,6 +4655,9 @@ $("#btn-refresh").addEventListener("click", () => {
       showToast(`刷新失败：${err.message}`);
     })
     .finally(() => { btn.disabled = false; });
+});
+$("#btn-open-install").addEventListener("click", () => {
+  switchView(state.view === "install" ? "skills" : "install");
 });
 $("#btn-heatmap-refresh-top").addEventListener("click", () => runRefreshTelemetry(false));
 $("#btn-doctor-fix-all-top").addEventListener("click", runDoctorFixAll);
@@ -5002,12 +4994,6 @@ document.addEventListener("click", (e) => {
   if (resetFiltersBtn) {
     state.search = "";
     $("#search-input").value = "";
-    if (state.view === "stashed") {
-      state.filter = "stashed";
-      if (state.agent !== "all") selectAgentSpace("all", "stashed");
-      else renderSkillsList();
-      return;
-    }
     state.filter = "all";
     document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
       b.classList.toggle("active", b.dataset.filter === "all")

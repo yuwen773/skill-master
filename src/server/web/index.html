@@ -59,7 +59,7 @@
               </span>
               <span class="fav-cnt" id="side-agent-all">0</span>
             </div>
-            <span class="fav-name">全部空间</span>
+            <span class="fav-name">全部工具</span>
           </button>
         </div>
 
@@ -68,7 +68,10 @@
 
         <div class="arc-divider"></div>
 
-        <div class="arc-section-head"><span>工作台</span></div>
+        <div class="arc-section-head">
+          <span>工作台</span>
+          <button type="button" class="glossary-trigger" id="open-glossary" aria-label="查看术语说明" title="术语说明">?</button>
+        </div>
         <nav class="arc-nav-list" id="nav-views" aria-label="工作台视图">
           <button type="button" class="arc-nav-item active" data-view="skills">
             <span class="arc-nav-icon" aria-hidden="true">
@@ -76,13 +79,6 @@
             </span>
             <span class="arc-nav-label">技能库</span>
             <span class="arc-nav-num" id="nav-count-skills">0</span>
-          </button>
-          <button type="button" class="arc-nav-item" data-view="stashed">
-            <span class="arc-nav-icon" aria-hidden="true">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
-            </span>
-            <span class="arc-nav-label">暂存柜</span>
-            <span class="arc-nav-num warn" id="nav-count-stashed" hidden>0</span>
           </button>
           <button type="button" class="arc-nav-item" data-view="heatmap">
             <span class="arc-nav-icon" aria-hidden="true">
@@ -105,12 +101,6 @@
             </span>
             <span class="arc-nav-label">健康体检</span>
             <span class="arc-nav-num warn" id="nav-count-defects" hidden>0</span>
-          </button>
-          <button type="button" class="arc-nav-item" data-view="install">
-            <span class="arc-nav-icon" aria-hidden="true">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>
-            </span>
-            <span class="arc-nav-label">安装技能</span>
           </button>
         </nav>
 
@@ -152,7 +142,7 @@
       <header class="canvas-bar">
         <div class="canvas-inner canvas-bar-inner">
           <div class="canvas-title-wrap">
-            <h1 class="canvas-h1" id="page-title">全部空间</h1>
+            <h1 class="canvas-h1" id="page-title">全部工具</h1>
             <div class="canvas-meta">
               <button type="button" class="meta-link" id="meta-goto-active"><strong id="meta-active">-</strong> 已启用</button>
               <span class="meta-sep" aria-hidden="true">·</span>
@@ -164,6 +154,7 @@
             </div>
           </div>
           <div class="canvas-actions">
+            <button type="button" id="btn-open-install" class="pill-btn" hidden>＋ 添加技能</button>
             <button type="button" id="btn-discover-batch" class="pill-btn" hidden>查找仓库 (0)</button>
             <button type="button" id="btn-heatmap-refresh-top" class="pill-btn primary" hidden>刷新 30 天日志</button>
             <button type="button" id="btn-doctor-fix-all-top" class="pill-btn primary" hidden>一键修复全部</button>
@@ -216,6 +207,9 @@
 
         <div class="canvas-body">
           <div class="canvas-inner canvas-body-inner">
+            <p class="view-lead" id="skills-lead">
+              打开开关即启用，关闭即暂存（不删除文件，随时恢复）；点击技能名可查看详情或同步到其他工具。
+            </p>
             <div id="stashed-intro" class="view-lead" hidden>
               已暂存的技能不参与模型触发，所有文件完好保留在本机，点击「恢复」即可原样启用。
             </div>
@@ -729,7 +723,7 @@
         <div id="inst-prev-lints" class="risk-panel"></div>
 
         <div class="agent-pick-box">
-          <div class="block-label" style="margin-bottom:8px">安装到哪些 AI 工具（已自动识别本机已装工具，单份源文件共享不占重复空间）</div>
+          <div class="block-label" style="margin-bottom:8px">安装到哪些 AI 工具（已自动识别本机已装工具，单份源文件共享，不占重复空间）</div>
           <div class="agent-pick-grid" id="inst-agent-checks"></div>
           <details id="inst-other-agents-fold" class="advanced-fold" style="margin-top:10px" hidden>
             <summary id="inst-other-agents-summary">显示本机未检测到的其他 AI 工具</summary>
@@ -755,6 +749,28 @@
           <button type="button" id="inst-prev-confirm" class="btn btn-primary" disabled>确认安装</button>
         </div>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Glossary Dialog -->
+  <dialog id="glossary-dialog" class="modal modal-wide" aria-labelledby="glossary-title">
+    <div class="modal-head-row">
+      <h3 id="glossary-title">术语说明</h3>
+      <button type="button" id="glossary-close-x" class="icon-btn" title="关闭" aria-label="关闭">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <dl class="glossary-list">
+      <div class="glossary-item"><dt>AI 工具</dt><dd>本机安装的 Claude Code、Codex、Antigravity 等，各自有独立的技能目录。</dd></div>
+      <div class="glossary-item"><dt>启用 / 暂存</dt><dd>启用 = 该 AI 工具会加载这个技能；暂存 = 停用但不删除文件，随时可恢复。</dd></div>
+      <div class="glossary-item"><dt>套件</dt><dd>来自同一个 GitHub 仓库或本地仓库的一组技能，按来源自动归组。</dd></div>
+      <div class="glossary-item"><dt>关联仓库</dt><dd>为技能绑定上游 GitHub 仓库后，才能检查更新、查看变更和回滚。</dd></div>
+      <div class="glossary-item"><dt>副本 / 同步</dt><dd>同一个技能可以在多个 AI 工具目录各有一份副本；「同步」把已有副本复制到缺少它的工具，不覆盖已有文件。</dd></div>
+      <div class="glossary-item"><dt>健康体检</dt><dd>检查路径失效、跨工具兼容、编码等潜在问题，部分问题可一键修复。</dd></div>
+      <div class="glossary-item"><dt>回滚快照</dt><dd>升级或修复前自动保存的文件快照，出问题时可一键恢复到之前版本。</dd></div>
+    </dl>
+    <div class="modal-actions">
+      <button type="button" id="glossary-close" class="btn btn-secondary">知道了</button>
     </div>
   </dialog>
 
