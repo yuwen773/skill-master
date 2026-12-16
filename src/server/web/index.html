@@ -7,10 +7,15 @@
   <meta name="theme-color" id="meta-theme-color" content="#e9ecf1" />
   <script>
     try {
-      var savedTheme = localStorage.getItem("sm.arc.theme.v2") || localStorage.getItem("sm.arc.theme");
-      if (["periwinkle", "sunset", "glacier", "midnight", "ember"].includes(savedTheme)) {
-        document.documentElement.dataset.theme = savedTheme;
+      var __saved = localStorage.getItem("sm.arc.theme.v2");
+      if (!["mist", "periwinkle", "sunset", "glacier", "midnight", "ember"].includes(__saved)) {
+        var __legacy = localStorage.getItem("sm.arc.theme");
+        __saved = (__legacy === "midnight" || __legacy === "ember") ? __legacy : "mist";
       }
+      document.documentElement.dataset.theme = __saved;
+      var __tc = document.querySelector('meta[name="theme-color"]');
+      var __bgs = { mist: "#e9ecf1", periwinkle: "#dde3f6", sunset: "#f2d5c9", glacier: "#d8ecf3", midnight: "#14161f", ember: "#121217" };
+      if (__tc && __bgs[__saved]) __tc.setAttribute("content", __bgs[__saved]);
     } catch (e) {}
   </script>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
@@ -18,7 +23,7 @@
 </head>
 <body>
   <a class="skip-link" href="#arc-canvas">跳到主要内容</a>
-  <div class="arc-shell" id="arc-shell" data-theme="mist">
+  <div class="arc-shell" id="arc-shell">
     <div class="arc-theme-veil" id="arc-theme-veil" aria-hidden="true"></div>
     <div class="mobile-scrim" id="mobile-scrim" aria-hidden="true"></div>
 

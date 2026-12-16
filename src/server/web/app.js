@@ -542,7 +542,6 @@ function setArcTheme(themeName, persist = true, animate = true) {
 
   state.theme = next;
   document.documentElement.dataset.theme = next;
-  shell.dataset.theme = next;
   const themeColorMeta = $("#meta-theme-color");
   if (themeColorMeta) {
     const pageBgs = { mist: "#e9ecf1", periwinkle: "#dde3f6", sunset: "#f2d5c9", glacier: "#d8ecf3", midnight: "#14161f", ember: "#121217" };

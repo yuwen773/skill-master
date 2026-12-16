@@ -140,8 +140,7 @@ html, body {
 
 /* Theme 1 (Default): Calm Silver Mist (Linear / macOS Native Light) */
 :root,
-html[data-theme="mist"],
-.arc-shell[data-theme="mist"] {
+html[data-theme="mist"] {
   color-scheme: light;
   --frame-grad: linear-gradient(155deg, #eceef2 0%, #e4e7ee 52%, #e9ecf1 100%);
   --sidebar-ink: #171920;
@@ -162,7 +161,7 @@ html[data-theme="mist"],
   --modal-backdrop: rgba(15, 20, 32, 0.40);
   --ink: #111318;
   --ink-2: #3f4554;
-  --muted: #687082;
+  --muted: #61697b;
 
   --accent: #4f46e5;
   --accent-soft: rgba(79, 70, 229, 0.095);
@@ -190,8 +189,7 @@ html[data-theme="mist"],
 }
 
 /* Theme 2: Arc Periwinkle Mist (Optional Soft Color Light) */
-html[data-theme="periwinkle"],
-.arc-shell[data-theme="periwinkle"] {
+html[data-theme="periwinkle"] {
   color-scheme: light;
   --frame-grad: radial-gradient(120% 110% at 8% 4%, #dce2fb 0%, #d2dcf7 42%, #e3dcf6 76%, #f0dfe6 100%);
   --page-bg: #dde3f6;
@@ -215,8 +213,7 @@ html[data-theme="periwinkle"],
 }
 
 /* Theme 3: Warm Sunset Peach (Optional Warm Light) */
-html[data-theme="sunset"],
-.arc-shell[data-theme="sunset"] {
+html[data-theme="sunset"] {
   color-scheme: light;
   --frame-grad: radial-gradient(125% 115% at 10% 5%, #f7dfd1 0%, #f1d1c6 44%, #f1dce0 78%, #e6def2 100%);
   --page-bg: #f2d5c9;
@@ -241,8 +238,7 @@ html[data-theme="sunset"],
 }
 
 /* Theme 4: Seafoam Glacier (Optional Cool Light) */
-html[data-theme="glacier"],
-.arc-shell[data-theme="glacier"] {
+html[data-theme="glacier"] {
   color-scheme: light;
   --frame-grad: radial-gradient(120% 115% at 12% 8%, #d2ece6 0%, #d2e7f2 46%, #e0e8f8 85%, #ebe7f7 100%);
   --page-bg: #d8ecf3;
@@ -267,8 +263,7 @@ html[data-theme="glacier"],
 }
 
 /* Theme 5: Midnight Aurora (Opt-In Cool Dark) */
-html[data-theme="midnight"],
-.arc-shell[data-theme="midnight"] {
+html[data-theme="midnight"] {
   color-scheme: dark;
   --frame-grad: radial-gradient(125% 115% at 6% 4%, #222742 0%, #171a2d 44%, #1a1729 78%, #13151f 100%);
   --page-bg: #14161f;
@@ -320,8 +315,7 @@ html[data-theme="midnight"],
 }
 
 /* Theme 6: Obsidian Ember (Opt-In Warm Dark) */
-html[data-theme="ember"],
-.arc-shell[data-theme="ember"] {
+html[data-theme="ember"] {
   color-scheme: dark;
   --frame-grad: radial-gradient(120% 110% at 8% 6%, #362225 0%, #211921 46%, #17161e 85%, #121217 100%);
   --page-bg: #121217;
@@ -903,10 +897,15 @@ html[data-theme="ember"],
 .btn-danger:hover { filter: brightness(0.94); }
 .btn-ghost-light { background: rgba(255, 255, 255, 0.14); color: #fff; border-color: rgba(255, 255, 255, 0.22); }
 .btn-ghost-light:hover { background: rgba(255, 255, 255, 0.24); color: #fff; border-color: rgba(255, 255, 255, 0.34); }
+/* Batch dock sits on a fixed dark-glass surface in every theme: its warn/ok
+   buttons need dark-surface variants or light-theme text vanishes on it. */
+.batch-dock .btn-warn { background: rgba(217, 119, 6, 0.24); color: #fbd38d; border-color: rgba(251, 211, 141, 0.38); }
+.batch-dock .btn-warn:hover { background: rgba(217, 119, 6, 0.34); }
+.batch-dock .btn-ok { background: rgba(22, 163, 74, 0.24); color: #86efac; border-color: rgba(134, 239, 172, 0.38); }
+.batch-dock .btn-ok:hover { background: rgba(22, 163, 74, 0.34); }
 .btn-link {
   border: none;
   background: transparent;
-  padding: 0;
   color: var(--accent-text, var(--accent));
   font: inherit;
   font-size: 12px;
@@ -1036,6 +1035,10 @@ html[data-theme="ember"],
   font-size: 12px;
   width: 100%;
   outline: none;
+}
+input::placeholder, textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 
 /* Custom-Styled Select (Zero Native Ugly Arrow + Dark Mode Safe) */
@@ -1680,7 +1683,7 @@ button.row-name:hover { color: var(--accent-text, var(--accent)); text-decoratio
 .hm-day-cell.lvl-2 { background: var(--heat-2); }
 .hm-day-cell.lvl-3 { background: var(--heat-3); color: var(--heat-3-ink, #fff); }
 .hm-day-cell.lvl-4 { background: var(--heat-4); color: var(--accent-ink); }
-.hm-day-d { font-size: 11px; opacity: 0.78; font-family: var(--font-mono); }
+.hm-day-d { font-size: 11px; font-family: var(--font-mono); }
 .hm-day-v { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 .disclosure-wrap {
