@@ -27,6 +27,7 @@ import { describeError, getLogFilePath, initLogger, logError, logWarn } from "..
 import { stashSkill, unstashSkill } from "../core/stash.js";
 import { refreshLocalTelemetry } from "../core/telemetry.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
+import { invalidateUpdateCache, mergeUpdateCache, readUpdateCache, replaceUpdateCache } from "../core/update-cache.js";
 import { startWebServer } from "../server/api.js";
 import { SKILL_MASTER_VERSION } from "../version.js";
 
@@ -765,6 +766,11 @@ async function main(): Promise<void> {
         for (const n of unknownNames) console.error(`[MISSING] Skill not found: ${n}`);
       }
       const results = await checkUpdates(report.skills, paths, rest);
+      if (rest.length === 0) {
+        replaceUpdateCache(paths, results, new Date().toISOString());
+      } else if (results.length > 0) {
+        mergeUpdateCache(paths, results, readUpdateCache(paths)?.checkedAt ?? new Date().toISOString());
+      }
       const hasErrors = results.some((r) => r.status === "error") || unknownNames.length > 0;
       if (asJson) {
         console.log(JSON.stringify({ results, unknown: unknownNames }, null, 2));
@@ -1201,9 +1207,11 @@ async function main(): Promise<void> {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           updateErrors.push({ skill: name, error: msg });
+          logError("cli:update", `update failed for ${name}`, describeError(err));
           if (!asJson) console.error(`[ERROR] ${name}: ${msg}`);
         }
       }
+      invalidateUpdateCache(paths, updateResults.map((r) => r.skill));
       if (asJson) {
         console.log(JSON.stringify({ results: updateResults, missing: updateMissing, errors: updateErrors }, null, 2));
       }

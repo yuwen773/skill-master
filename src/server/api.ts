@@ -2,7 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentId, UpdateChannel, UserSourceBinding } from "../types.js";
+import type { AgentId, UpdateChannel, UpdateCheckResult, UserSourceBinding } from "../types.js";
 import { previewSkillUpdate } from "../core/diff-preview.js";
 import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
 import { fixSafeLintDefectWithSnapshot } from "../core/doctor.js";
@@ -28,6 +28,12 @@ import {
 import { stashSkill, unstashSkill } from "../core/stash.js";
 import { readCachedTelemetry, refreshLocalTelemetry } from "../core/telemetry.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
+import {
+  invalidateUpdateCache,
+  mergeUpdateCache,
+  readUpdateCache,
+  replaceUpdateCache,
+} from "../core/update-cache.js";
 import { describeError, getLogFilePath, initLogger, logError, logInfo, logWarn } from "../core/logger.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -50,6 +56,8 @@ class HttpError extends Error {
 }
 
 const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
+
+let inFlightFullUpdateCheck: Promise<UpdateCheckResult[]> | null = null;
 
 function validatePostRequest(req: http.IncomingMessage, port: number): void {
   const host = String(req.headers.host ?? "").trim().toLowerCase();
@@ -218,6 +226,7 @@ export async function startWebServer(
         const names = parseSkillNames(body);
         const agents = parseAgentIds(body);
         const results = names.flatMap((n) => stashSkill(paths, n, agents, false));
+        invalidateUpdateCache(paths, names);
         sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
         return;
       }
@@ -227,6 +236,7 @@ export async function startWebServer(
         const names = parseSkillNames(body);
         const agents = parseAgentIds(body);
         const results = names.flatMap((n) => unstashSkill(paths, n, agents, false));
+        invalidateUpdateCache(paths, names);
         sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
         return;
       }
@@ -328,6 +338,7 @@ export async function startWebServer(
           bound.push({ name, repo: binding.repo!, subpath: binding.subpath ?? "" });
         }
 
+        invalidateUpdateCache(paths, bound.map((b) => b.name));
         sendJson(res, 200, { ok: true, bound, failed, previousBindings, report: scanWorkspace(paths) });
         return;
       }
@@ -385,6 +396,7 @@ export async function startWebServer(
         const copyHashes = computeCopyHashes(realDirs);
         const previousBinding = getUserBinding(paths, name);
         const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash, undefined, copyHashes);
+        invalidateUpdateCache(paths, [name]);
         sendJson(res, 200, { ok: true, binding, previousBinding, detectReason, report: scanWorkspace(paths) });
         return;
       }
@@ -394,6 +406,7 @@ export async function startWebServer(
         const name = String(body.name ?? "").trim();
         const previousBinding = getUserBinding(paths, name);
         const ok = unbindUserSource(paths, name);
+        if (ok) invalidateUpdateCache(paths, [name]);
         sendJson(res, 200, { ok, previousBinding, report: scanWorkspace(paths) });
         return;
       }
@@ -402,6 +415,7 @@ export async function startWebServer(
         const body = await readJsonBody(req);
         if (Array.isArray(body.items)) {
           let restoredCount = 0;
+          const restoredNames: string[] = [];
           const failed: Array<{ name: string; error: string }> = [];
           for (const raw of body.items) {
             const rec = raw as Record<string, unknown>;
@@ -414,10 +428,12 @@ export async function startWebServer(
             try {
               restoreUserBinding(paths, name, binding);
               restoredCount++;
+              restoredNames.push(name);
             } catch (err) {
               failed.push({ name, error: err instanceof Error ? err.message : String(err) });
             }
           }
+          invalidateUpdateCache(paths, restoredNames);
           sendJson(res, 200, { ok: failed.length === 0, restoredCount, failed, report: scanWorkspace(paths) });
           return;
         }
@@ -428,6 +444,7 @@ export async function startWebServer(
         }
         const binding = (body.binding ?? null) as UserSourceBinding | null;
         restoreUserBinding(paths, name, binding);
+        invalidateUpdateCache(paths, [name]);
         sendJson(res, 200, { ok: true, report: scanWorkspace(paths) });
         return;
       }
@@ -443,6 +460,9 @@ export async function startWebServer(
         }
         const report = scanWorkspace(paths);
         const updates = names.length > 0 ? await checkUpdates(report.skills, paths, names) : [];
+        if (updates.length > 0) {
+          mergeUpdateCache(paths, updates, readUpdateCache(paths)?.checkedAt ?? new Date().toISOString());
+        }
         sendJson(res, 200, {
           ok: true,
           report,
@@ -452,12 +472,39 @@ export async function startWebServer(
         return;
       }
 
+      if (pathname === "/api/updates" && method === "GET") {
+        const report = scanWorkspace(paths);
+        const cache = readUpdateCache(paths);
+        const byName = new Map(report.skills.map((s) => [s.name, s]));
+        const results = (cache?.results ?? []).filter((r) => {
+          const sk = byName.get(r.name);
+          if (!sk) return false;
+          return (sk.source.repo ?? undefined) === (r.source.repo ?? undefined) && (sk.source.channel ?? "stable") === r.channel;
+        });
+        const needsRefresh = !cache || results.length !== report.skills.length;
+        sendJson(res, 200, { ok: true, results, checkedAt: cache?.checkedAt ?? null, needsRefresh });
+        return;
+      }
+
       if (pathname === "/api/check-updates" && method === "POST") {
         const body = await readJsonBody(req);
-        const names = Array.isArray(body.names) ? (body.names as string[]) : undefined;
+        const names = Array.isArray(body.names) && body.names.length > 0 ? (body.names as string[]) : undefined;
         const report = scanWorkspace(paths);
+        if (!names) {
+          if (!inFlightFullUpdateCheck) {
+            inFlightFullUpdateCheck = checkUpdates(report.skills, paths).finally(() => {
+              inFlightFullUpdateCheck = null;
+            });
+          }
+          const results = await inFlightFullUpdateCheck;
+          const checkedAt = new Date().toISOString();
+          replaceUpdateCache(paths, results, checkedAt);
+          sendJson(res, 200, { ok: true, results, checkedAt });
+          return;
+        }
         const results = await checkUpdates(report.skills, paths, names);
-        sendJson(res, 200, { ok: true, results });
+        const merged = mergeUpdateCache(paths, results, readUpdateCache(paths)?.checkedAt ?? new Date().toISOString());
+        sendJson(res, 200, { ok: true, results, checkedAt: merged.checkedAt });
         return;
       }
 
@@ -547,6 +594,7 @@ export async function startWebServer(
           sendJson(res, 400, { ok: false, error: result.message, result });
           return;
         }
+        invalidateUpdateCache(paths, [skillName]);
         sendJson(res, 200, { ok: true, result, report: scanWorkspace(paths) });
         return;
       }
@@ -589,6 +637,7 @@ export async function startWebServer(
 
           let fixedCount = 0;
           let skippedCount = 0;
+          const fixedNames: string[] = [];
           const conflicts: string[] = [];
           const failed: Array<{ name: string; error: string }> = [];
           const details: string[] = [];
@@ -605,6 +654,7 @@ export async function startWebServer(
               const resFix = fixSafeLintDefectWithSnapshot(paths, name, dirs, kind);
               if (resFix.fixedCount > 0) {
                 fixedCount += resFix.fixedCount;
+                fixedNames.push(name);
                 details.push(`${name}: ${resFix.message}（快照 ${resFix.snapshotIds.join(", ")}）`);
               } else {
                 skippedCount++;
@@ -617,6 +667,7 @@ export async function startWebServer(
             }
           }
 
+          invalidateUpdateCache(paths, fixedNames);
           const parts: string[] = [];
           if (fixedCount > 0) parts.push(`已无损修复 ${fixedCount} 处问题`);
           if (conflicts.length > 0) parts.push(`${conflicts.length} 处因存在重名冲突已跳过`);
@@ -649,6 +700,7 @@ export async function startWebServer(
         }
         const dirs = resolveDefectDirs(name, kind);
         const resFix = fixSafeLintDefectWithSnapshot(paths, name, dirs, kind);
+        if (resFix.fixedCount > 0) invalidateUpdateCache(paths, [name]);
         sendJson(res, 200, { ok: true, ...resFix, report: scanWorkspace(paths) });
         return;
       }
@@ -675,6 +727,7 @@ export async function startWebServer(
           sendJson(res, 400, { ok: false, error: result.message, result });
           return;
         }
+        if (targetSnap?.skill) invalidateUpdateCache(paths, [targetSnap.skill]);
         sendJson(res, 200, {
           ok: true,
           result,
@@ -725,8 +778,10 @@ export async function startWebServer(
             });
           }
         }
+        if (missing.length > 0) logWarn("update", "update requested unknown skills", { missing });
+        invalidateUpdateCache(paths, results.map((r) => r.skill));
         const allOk = missing.length === 0 && results.every((r) => r.updated || r.copiesUpdated === 0);
-        sendJson(res, 200, { ok: missing.length === 0, results, missing, allOk, report: scanWorkspace(paths) });
+        sendJson(res, 200, { ok: missing.length === 0, results, missing, allOk, logPath: getLogFilePath(), report: scanWorkspace(paths) });
         return;
       }
 

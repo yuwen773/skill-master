@@ -21,6 +21,7 @@ export interface RuntimePaths {
   snapshotsDir: string;
   registryPath: string;
   telemetryCachePath: string;
+  updateCachePath: string;
 }
 
 export interface RuntimePathOptions {
@@ -62,6 +63,7 @@ export function getRuntimePaths(
     snapshotsDir: path.join(stateDir, "snapshots"),
     registryPath: path.join(stateDir, "registry.json"),
     telemetryCachePath: path.join(stateDir, "telemetry-cache.json"),
+    updateCachePath: path.join(stateDir, "update-cache.json"),
   };
 }
 

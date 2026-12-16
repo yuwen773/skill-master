@@ -114,11 +114,15 @@ const state = {
   hasFullUpdateCheck: false,
   updateCheckSeq: 0,
   updatesError: null,
+  updatesCheckedAt: null,
+  updateCacheNeedsRefresh: false,
   loadingTelemetry: false,
   telemetryError: null,
   cmdActiveIndex: 0,
   cmdItems: [],
 };
+
+const UPDATE_CACHE_TTL_MS = 10 * 60 * 1000;
 
 const ICON_CHEVRON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`;
 const ICON_CHECK_CIRCLE = `<span class="inline-status-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg></span>`;
@@ -559,10 +563,11 @@ let loadScanSeq = 0;
 
 async function loadScan() {
   const seq = ++loadScanSeq;
-  const [scanData, snapData, telData] = await Promise.all([
+  const [scanData, snapData, telData, updData] = await Promise.all([
     api("/api/scan"),
     api("/api/snapshots").catch(() => ({ snapshots: [] })),
     api("/api/telemetry").catch(() => ({ summary: null })),
+    api("/api/updates").catch(() => ({ results: [], checkedAt: null, needsRefresh: true })),
   ]);
   if (seq !== loadScanSeq) return; // stale response superseded by a newer scan
   const report = scanData.report ?? scanData;
@@ -572,6 +577,24 @@ async function loadScan() {
   state.report = report;
   state.snapshots = snapData.snapshots || [];
   state.telemetry = telData.summary || null;
+  if (state.agent !== "all") {
+    const knownAgents = new Set([
+      ...(report.agents || []).map((a) => a.id),
+      ...Object.keys(AGENT_INFO),
+    ]);
+    if (!knownAgents.has(state.agent)) state.agent = "all";
+  }
+  const cachedUpdates = Array.isArray(updData?.results) ? updData.results : [];
+  // Only adopt the server cache when this scan has not already been superseded
+  // by a fresher full check started in this session.
+  if (!state.checkingUpdates) {
+    state.updates = cachedUpdates;
+    state.updatesCheckedAt = updData?.checkedAt || null;
+    state.updateCacheNeedsRefresh = Boolean(updData?.needsRefresh);
+    state.hasFullUpdateCheck = Boolean(
+      cachedUpdates.length > 0 && !state.updateCacheNeedsRefresh && !isUpdateCacheStale()
+    );
+  }
   state.selected.clear();
   const chkAll = $("#check-all");
   if (chkAll) {
@@ -1017,6 +1040,36 @@ function invalidateUpdatesFor(names) {
   const set = new Set(Array.isArray(names) ? names : [names]);
   state.updates = state.updates.filter((u) => !set.has(u.name));
   state.updateCheckSeq++;
+  state.updateCacheNeedsRefresh = true;
+}
+
+function isUpdateCacheStale() {
+  if (!state.updatesCheckedAt) return true;
+  const t = Date.parse(state.updatesCheckedAt);
+  return !Number.isFinite(t) || Date.now() - t > UPDATE_CACHE_TTL_MS;
+}
+
+function shouldAutoRefreshUpdates() {
+  return state.updateCacheNeedsRefresh || isUpdateCacheStale() || !state.hasFullUpdateCheck;
+}
+
+function formatUpdatesCheckedAt() {
+  if (!state.updatesCheckedAt) return "";
+  const t = Date.parse(state.updatesCheckedAt);
+  if (!Number.isFinite(t)) return "";
+  const d = new Date(t);
+  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const mins = Math.max(0, Math.floor((Date.now() - t) / 60000));
+  return mins < 1 ? `上次检查 ${hhmm}（刚刚）` : `上次检查 ${hhmm}（${mins} 分钟前）`;
+}
+
+function renderUpdatesCheckedMeta() {
+  const el = $("#updates-checked-meta");
+  if (!el) return;
+  const label = formatUpdatesCheckedAt();
+  const checkingSuffix = state.checkingUpdates && state.updates.length > 0 ? " · 后台检查中…" : "";
+  el.textContent = label ? `${label}${checkingSuffix}` : checkingSuffix ? "后台检查中…" : "";
+  el.hidden = !el.textContent;
 }
 
 function renderWhisperStrip() {
@@ -1781,6 +1834,7 @@ function renderUpdatesView() {
   const listEl = $("#updates-list");
   const loadEl = $("#updates-loading");
   updateCanvasActions();
+  renderUpdatesCheckedMeta();
   const segCountEl = $("#updates-segment-count");
   if (segCountEl) {
     const avail = state.updates.filter((u) => u.status === "update-available").length;
@@ -2609,8 +2663,11 @@ async function runCheckUpdates(silent = false, targetNames = undefined) {
         if (idx >= 0) state.updates[idx] = r;
         else state.updates.push(r);
       }
+      state.updateCacheNeedsRefresh = false;
     } else {
       state.updates = data.results;
+      state.updatesCheckedAt = data.checkedAt || new Date().toISOString();
+      state.updateCacheNeedsRefresh = false;
       state.hasFullUpdateCheck = true;
       state.updatesError = null;
     }
@@ -2835,8 +2892,10 @@ function switchView(viewName) {
       runRefreshTelemetry(true);
     }
   } else if (viewName === "updates") {
+    setUpdatesSegment(state.updatesSegment, { skipHash: true });
     renderUpdatesView();
-    if (!state.hasFullUpdateCheck && !state.checkingUpdates && !state.updatesError) {
+    const blockedByError = state.updates.length === 0 && Boolean(state.updatesError);
+    if (shouldAutoRefreshUpdates() && !state.checkingUpdates && !blockedByError) {
       runCheckUpdates(true);
     }
   } else if (viewName === "doctor") {
