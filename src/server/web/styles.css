@@ -97,6 +97,24 @@
   --elev-2: 0 8px 28px rgba(15, 23, 42, 0.12);
   --elev-modal: 0 28px 80px rgba(10, 14, 34, 0.36);
   --inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+
+  /* Liquid glass material (floating surfaces only — never list rows) */
+  --glass-bg: rgba(255, 255, 255, 0.76);
+  --glass-border: rgba(255, 255, 255, 0.64);
+  --glass-highlight:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  --glass-blur: 24px;
+  --glass-saturate: 1.65;
+  --glass-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.48) 0%,
+    rgba(255, 255, 255, 0.1) 32%,
+    rgba(255, 255, 255, 0) 58%,
+    rgba(255, 255, 255, 0.22) 100%
+  );
+  --glass-shadow: 0 24px 70px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.06);
   --page-bg: #e9ecf1;
 }
 
@@ -291,6 +309,20 @@ html[data-theme="midnight"] {
   --canvas-shadow: 0 18px 48px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --modal-bg: #161923;
   --modal-backdrop: rgba(4, 6, 14, 0.68);
+  --glass-bg: rgba(24, 27, 38, 0.76);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-highlight:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --glass-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.03) 34%,
+    rgba(255, 255, 255, 0) 60%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+  --glass-shadow: 0 28px 80px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.3);
   --ink: #f1f3f9;
   --ink-2: #c2c7db;
   --muted: #8a92ab;
@@ -343,6 +375,20 @@ html[data-theme="ember"] {
   --canvas-shadow: 0 18px 48px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --modal-bg: #17161e;
   --modal-backdrop: rgba(8, 6, 10, 0.68);
+  --glass-bg: rgba(26, 25, 33, 0.76);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-highlight:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --glass-sheen: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.03) 34%,
+    rgba(255, 255, 255, 0) 60%,
+    rgba(255, 255, 255, 0.07) 100%
+  );
+  --glass-shadow: 0 28px 80px rgba(0, 0, 0, 0.58), 0 2px 8px rgba(0, 0, 0, 0.3);
   --ink: #f5f1f1;
   --ink-2: #cfc5c5;
   --muted: #968c90;
@@ -379,7 +425,8 @@ html[data-theme="ember"] {
   position: relative;
   height: 100dvh;
   background: var(--frame-grad);
-  padding: 10px 10px 10px 0;
+  padding: 10px;
+  column-gap: 6px;
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   overflow: hidden;
@@ -773,13 +820,15 @@ html[data-theme="ember"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 .arc-bottom-label {
   font-size: 12px;
   font-weight: 600;
   color: var(--sidebar-muted);
   padding-left: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .space-dots {
   display: flex;
@@ -787,8 +836,8 @@ html[data-theme="ember"] {
   gap: 2px;
 }
 .space-dot-btn {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: var(--r-xs);
   border: 1px solid transparent;
   background: transparent;
@@ -1580,7 +1629,7 @@ input::placeholder, textarea::placeholder {
 
 .arc-row {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto auto;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: center;
   gap: 14px;
   padding: 9px 12px;
@@ -1642,19 +1691,6 @@ button.row-name {
   align-items: center;
 }
 button.row-name:hover { color: var(--accent-text, var(--accent)); text-decoration: underline; }
-.row-repo {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--muted);
-}
-.row-stat {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--muted);
-}
-.row-stat.is-cold { color: var(--muted); }
 .row-desc {
   margin-top: 2px;
   font-size: 12px;
@@ -1662,33 +1698,6 @@ button.row-name:hover { color: var(--accent-text, var(--accent)); text-decoratio
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.agent-dots-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-.mini-agent {
-  font-size: 12px;
-  font-weight: 500;
-  padding: 2px 8px;
-  border-radius: var(--r-pill);
-  background: var(--canvas-subtle);
-  border: 1px solid var(--canvas-border);
-  color: var(--ink-2);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.mini-agent.off { color: var(--muted); text-decoration: line-through; }
-.mini-agent i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  display: inline-block;
 }
 
 .skill-actions {
@@ -3021,7 +3030,8 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
     --sidebar-w: 288px;
   }
   .arc-shell {
-    padding: 14px 14px 14px 0;
+    padding: 14px;
+    column-gap: 8px;
   }
   .peek-backdrop {
     inset: 15px 15px 15px auto;
@@ -3041,6 +3051,7 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
     height: auto;
     min-height: 100dvh;
     padding: 0;
+    gap: 0;
     overflow: visible;
   }
 
@@ -3149,21 +3160,15 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
     gap: 10px;
     padding: 9px 10px;
   }
+  .arc-row .row-check { grid-column: 1; grid-row: 1; }
+  .arc-row .row-main { grid-column: 2; grid-row: 1; }
+  .arc-row .skill-actions { grid-column: 3; grid-row: 1; }
   .skeleton-row {
     grid-template-columns: 24px minmax(0, 1fr) 34px;
     gap: 10px;
     padding: 10px;
   }
   .skeleton-row .sk-pill { display: none; }
-  .agent-dots-row {
-    display: flex;
-    grid-column: 2;
-    grid-row: 2;
-    justify-content: flex-start;
-    flex-wrap: wrap;
-  }
-  .agent-dots-row .mini-agent { font-size: 12px; padding: 1px 6px; }
-  .skill-actions { grid-row: 1 / span 2; }
   /* Touch targets on narrow screens */
   .icon-btn { width: 40px; height: 40px; }
   .space-dot-btn { width: 40px; height: 40px; }
@@ -3193,11 +3198,81 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
 }
 
 /* ============================================================
+   LIQUID GLASS — floating surfaces only (native CSS, zero deps)
+   Applied after layout rules so glass material wins ties; list rows
+   and cards stay opaque for readability and performance.
+   ============================================================ */
+.arc-sidebar {
+  border-radius: var(--r-lg);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-sheen), var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-highlight), 0 16px 44px rgba(15, 23, 42, 0.1);
+}
+html[data-theme="midnight"] .arc-sidebar,
+html[data-theme="ember"] .arc-sidebar {
+  box-shadow: var(--glass-highlight), 0 18px 48px rgba(0, 0, 0, 0.42);
+}
+.peek-card,
+.cmd-box,
+dialog.modal,
+.view-menu-panel {
+  background: var(--glass-sheen), var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-highlight), var(--glass-shadow);
+}
+.batch-dock,
+.toast {
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 42%, rgba(255, 255, 255, 0.07) 100%),
+    rgba(18, 20, 28, 0.74);
+  -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  backdrop-filter: blur(18px) saturate(1.6);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    0 16px 40px rgba(0, 0, 0, 0.32);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .arc-sidebar { background: var(--modal-bg); }
+  .peek-card,
+  .cmd-box,
+  dialog.modal,
+  .view-menu-panel { background: var(--modal-bg); }
+  .batch-dock,
+  .toast { background: rgba(18, 20, 28, 0.96); }
+}
+@media (max-width: 960px) {
+  .arc-sidebar {
+    margin: 0;
+    border-radius: 0 var(--r-lg) var(--r-lg) 0;
+    border-left: none;
+  }
+  .mobile-topbar {
+    background: var(--glass-sheen), var(--glass-bg);
+    -webkit-backdrop-filter: blur(20px) saturate(1.6);
+    backdrop-filter: blur(20px) saturate(1.6);
+    border-bottom: 1px solid var(--glass-border);
+    box-shadow: var(--glass-highlight), 0 8px 24px rgba(15, 23, 42, 0.08);
+  }
+}
+
+/* ============================================================
    ACCESSIBILITY: REDUCED TRANSPARENCY & REDUCED MOTION
    ============================================================ */
 @media (prefers-reduced-transparency: reduce) {
   .arc-cmd-btn,
   .fav-tile,
+  .arc-sidebar,
+  .peek-card,
+  .cmd-box,
+  dialog.modal,
+  .view-menu-panel,
+  .mobile-topbar,
   .batch-dock,
   .toast,
   .peek-backdrop::before,
@@ -3209,6 +3284,15 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
   }
   .arc-cmd-btn, .fav-tile {
     background: var(--canvas-bg);
+  }
+  .arc-sidebar {
+    background: var(--frame-grad);
+  }
+  .peek-card,
+  .cmd-box,
+  dialog.modal,
+  .view-menu-panel {
+    background: var(--modal-bg);
   }
   .batch-dock, .toast {
     background: #14161f;
