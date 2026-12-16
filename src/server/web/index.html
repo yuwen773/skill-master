@@ -418,12 +418,12 @@
 
             <div class="section-bar">
               <h2 class="group-heading" style="margin:0;padding:0">体检发现</h2>
-              <div class="arc-tabs" id="doctor-category-filters">
-                <button type="button" class="arc-tab active" data-doc-cat="all">全部</button>
-                <button type="button" class="arc-tab" data-doc-cat="runtime">运行时</button>
-                <button type="button" class="arc-tab" data-doc-cat="portability">跨工具兼容</button>
-                <button type="button" class="arc-tab" data-doc-cat="silent-failure">静默失败</button>
-                <button type="button" class="arc-tab" data-doc-cat="routing">触发与篇幅</button>
+              <div class="arc-tabs" id="doctor-category-filters" role="group" aria-label="按问题类别筛选">
+                <button type="button" class="arc-tab active" aria-pressed="true" data-doc-cat="all">全部</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="runtime">运行时</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="portability">跨工具兼容</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="silent-failure">静默失败</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="routing">触发与篇幅</button>
               </div>
             </div>
             <div id="defects-list" class="doctor-cards"></div>
@@ -491,7 +491,7 @@
           <h2 id="drawer-name">-</h2>
           <div id="drawer-badges" class="drawer-badges"></div>
         </div>
-        <button type="button" id="drawer-close" class="pill-btn btn-sm">完成</button>
+        <button type="button" id="drawer-close" class="pill-btn btn-sm">关闭</button>
       </div>
       <div class="peek-body">
         <div class="drawer-block">
@@ -554,6 +554,9 @@
       <div class="modal-head-row">
         <h3 id="bind-title">关联 GitHub 仓库</h3>
         <button type="button" id="bind-discover-btn" class="btn btn-secondary btn-sm">自动查找仓库</button>
+        <button type="button" id="bind-close-x" class="icon-btn" title="关闭" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
       </div>
       <p class="modal-sub">为 <strong id="bind-skill-name"></strong> 查找或填写上游 GitHub 仓库。查找过程纯只读，点「确认关联」后才会保存。</p>
 
@@ -565,7 +568,7 @@
       <label class="field">
         <span>GitHub 仓库地址（支持 owner/repo、主页链接或子目录链接，粘贴后自动识别目录）</span>
         <div class="input-with-btn">
-          <input id="bind-repo" type="text" required placeholder="https://github.com/作者/仓库名" />
+          <input id="bind-repo" type="text" required aria-describedby="bind-detect-status" placeholder="https://github.com/作者/仓库名" />
           <button type="button" id="bind-detect-btn" class="btn btn-secondary btn-sm">重新识别</button>
         </div>
       </label>

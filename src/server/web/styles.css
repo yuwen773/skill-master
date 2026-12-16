@@ -731,8 +731,8 @@ html[data-theme="ember"] {
   gap: 2px;
 }
 .space-dot-btn {
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
   border-radius: var(--r-xs);
   border: 1px solid transparent;
   background: transparent;
@@ -906,6 +906,10 @@ html[data-theme="ember"] {
 .btn-link {
   border: none;
   background: transparent;
+  padding: 3px 6px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
   color: var(--accent-text, var(--accent));
   font: inherit;
   font-size: 12px;
@@ -915,8 +919,8 @@ html[data-theme="ember"] {
 }
 .btn-link:hover { text-decoration: underline; }
 .icon-btn {
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   border-radius: var(--r-sm);
   border: 1px solid var(--canvas-border);
   background: var(--canvas-subtle);
@@ -1087,6 +1091,7 @@ input::placeholder, textarea::placeholder {
   overflow-y: auto;
   /* Keep keyboard focus clear of the sticky updates segment bar (WCAG 2.4.11) */
   scroll-padding-top: 64px;
+  scroll-padding-bottom: 92px;
   scrollbar-width: thin;
   scrollbar-color: var(--canvas-border-strong) transparent;
 }

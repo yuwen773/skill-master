@@ -1254,6 +1254,10 @@ function isBackgroundInertRequired() {
 
 function syncModalBackgroundInert() {
   const inert = isBackgroundInertRequired();
+  const peek = $("#peek-modal");
+  if (peek && peek.classList.contains("open")) {
+    peek.inert = Boolean($("#cmd-modal")?.classList.contains("open"));
+  }
   const shell = $("#arc-shell");
   if (shell) shell.inert = inert;
   const dock = $("#batch-dock");
@@ -1369,7 +1373,7 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
           ${updBadge}
           ${defectBadge}
         </div>
-        <div class="row-desc">${esc(sk.description || "暂无简介，点击查看技能详情")}</div>
+        <div class="row-desc" title="${esc(sk.description || "")}">${esc(sk.description || "暂无简介，点击查看技能详情")}</div>
       </div>
       <div class="agent-dots-row">${agentDots}</div>
       <div class="skill-actions">
@@ -1389,11 +1393,16 @@ function syncCheckAllState(rows = getFilteredSkills()) {
 
 function syncSelectionToVisible(rows = getFilteredSkills()) {
   const visible = new Set(rows.map((r) => r.name));
+  let pruned = 0;
   for (const name of Array.from(state.selected)) {
-    if (!visible.has(name)) state.selected.delete(name);
+    if (!visible.has(name)) {
+      state.selected.delete(name);
+      pruned++;
+    }
   }
   syncCheckAllState(rows);
   updateBatchDock();
+  if (pruned > 0) showToast(`已清除 ${pruned} 项不在当前筛选中的选择`);
 }
 
 function renderSkillsList() {
@@ -3034,6 +3043,11 @@ function showDetectStatus(msg, cls = "") {
   el.textContent = msg;
   el.className = `detect-status ${cls}`.trim();
   el.hidden = false;
+  const repoInput = $("#bind-repo");
+  if (repoInput) {
+    if (cls === "danger") repoInput.setAttribute("aria-invalid", "true");
+    else repoInput.removeAttribute("aria-invalid");
+  }
   if (cls === "danger" && !prefersReducedMotion()) {
     el.classList.remove("is-error-shake");
     void el.offsetWidth;
@@ -3187,6 +3201,13 @@ async function runSingleDiscover(name) {
 
 function openBindModal(name, repo, subpath, autoDiscover = false) {
   resetBindDetectUI();
+  const __submit = $("#bind-submit-btn");
+  if (__submit) {
+    __submit.disabled = false;
+    __submit.textContent = "确认关联";
+    __submit.className = "btn btn-primary";
+  }
+  $("#bind-repo").removeAttribute("aria-invalid");
   bindState.detectSeq++;
   $("#bind-skill-name").textContent = name;
   $("#bind-repo").value = repo || "";
@@ -3302,14 +3323,14 @@ function renderBatchDiscoverResults() {
 
           return `
             <div class="discover-row ${sel.checked ? "is-checked" : ""}">
-              <input type="checkbox" class="discover-row-check" data-disc-skill="${esc(r.skill)}" ${sel.checked ? "checked" : ""} ${hasCands ? "" : "disabled"} />
+              <input type="checkbox" class="discover-row-check" data-disc-skill="${esc(r.skill)}" aria-label="勾选关联 ${esc(r.skill)}" ${sel.checked ? "checked" : ""} ${hasCands ? "" : "disabled"} />
               <div style="min-width:0">
                 <div class="discover-row-head">
                   <span class="discover-skill-name">${esc(r.skill)}</span>
                   ${activeCand ? confidenceBadgeHtml(activeCand.confidence) : `<span class="pill">未命中</span>`}
                   ${r.status === "ambiguous" ? `<span class="pill warn">请核对作者</span>` : ""}
                 </div>
-                ${hasCands ? `<select class="discover-select" data-disc-select="${esc(r.skill)}">${optionsHtml}</select>` : ""}
+                ${hasCands ? `<select class="discover-select" data-disc-select="${esc(r.skill)}" aria-label="${esc(r.skill)} 的候选仓库">${optionsHtml}</select>` : ""}
                 <div class="discover-row-signals">${esc(signals)}</div>
               </div>
               <div style="flex-shrink:0;padding-top:2px">${ghLink}</div>
@@ -4353,6 +4374,7 @@ $("#discover-results").addEventListener("click", (e) => {
 });
 
 $("#bind-cancel").addEventListener("click", () => $("#bind-dialog").close());
+$("#bind-close-x")?.addEventListener("click", () => $("#bind-dialog").close());
 $("#bind-detect-btn").addEventListener("click", runBindDetect);
 $("#bind-discover-btn").addEventListener("click", () => {
   const name = $("#bind-skill-name").textContent;
@@ -4366,6 +4388,12 @@ $("#bind-discover-list").addEventListener("click", (e) => {
 });
 let bindAutoDetectTimer = null;
 $("#bind-repo").addEventListener("input", () => {
+  $("#bind-repo").removeAttribute("aria-invalid");
+  const __bs = $("#bind-submit-btn");
+  if (__bs && bindState.pendingOverwriteKey) {
+    __bs.textContent = "确认关联";
+    __bs.className = "btn btn-primary";
+  }
   bindState.detectedSubpath = null;
   bindState.manualEdited = false;
   bindState.pendingOverwriteKey = null;
@@ -4451,6 +4479,8 @@ $("#bind-form").addEventListener("submit", async (e) => {
   if (prevRepoFull && prevRepoFull.toLowerCase() !== newRepoFull.toLowerCase()) {
     if (bindState.pendingOverwriteKey !== overwriteKey) {
       bindState.pendingOverwriteKey = overwriteKey;
+      submitBtn.textContent = "再次点击确认覆盖关联";
+      submitBtn.className = "btn btn-danger";
       showDetectStatus(
         `该技能已有来源：${prevRepoFull}。新来源将变为：${newRepoFull}。如确认覆盖，请再次点击「确认关联」。`,
         "warn"
@@ -4506,6 +4536,7 @@ $("#bind-form").addEventListener("submit", async (e) => {
   } finally {
     submitBtn.disabled = false;
     submitBtn.textContent = "确认关联";
+    submitBtn.className = "btn btn-primary";
   }
 });
 
