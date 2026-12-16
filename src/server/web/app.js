@@ -2893,6 +2893,7 @@ function renderCmdList(query) {
     { id: "action:discover", label: "批量查找未关联技能的 GitHub 仓库", tag: "仓库" },
     { id: "action:check", label: "检查全部技能上游更新", tag: "更新" },
     { id: "action:guide", label: "重新观看新手导览", tag: "引导" },
+    { id: "action:about", label: "打开「关于 Skill Master」项目说明与术语", tag: "关于" },
     { id: "view:doctor", label: "打开「健康体检」排查兼容与格式问题", tag: "体检" },
     { id: "view:install", label: "打开「添加技能」搜索或粘贴 GitHub 链接", tag: "添加" },
     { id: "view:stashed", label: "在技能库查看已暂存的技能", tag: "暂存" },
@@ -2971,6 +2972,8 @@ function executeCmd(cmdId) {
     runCheckUpdates();
   } else if (cmdId === "action:guide") {
     startTour();
+  } else if (cmdId === "action:about") {
+    openAboutDialog();
   }
 }
 
@@ -4544,14 +4547,15 @@ $("#onboarding-card")?.addEventListener("click", (e) => {
     startTour();
   }
 });
-$("#open-glossary")?.addEventListener("click", () => {
-  const dlg = $("#glossary-dialog");
+function openAboutDialog() {
+  const dlg = $("#about-dialog");
   if (dlg && !dlg.open) dlg.showModal();
-});
-$("#glossary-close")?.addEventListener("click", () => $("#glossary-dialog")?.close());
-$("#glossary-close-x")?.addEventListener("click", () => $("#glossary-dialog")?.close());
-$("#glossary-dialog")?.addEventListener("click", (e) => {
-  if (e.target.id === "glossary-dialog") e.target.close();
+}
+$("#open-about")?.addEventListener("click", openAboutDialog);
+$("#about-close")?.addEventListener("click", () => $("#about-dialog")?.close());
+$("#about-close-x")?.addEventListener("click", () => $("#about-dialog")?.close());
+$("#about-dialog")?.addEventListener("click", (e) => {
+  if (e.target.id === "about-dialog") e.target.close();
 });
 $("#cmd-modal").addEventListener("click", (e) => { if (e.target.id === "cmd-modal") closeCmdPalette(); });
 $("#cmd-input").addEventListener("input", (e) => {
@@ -5660,9 +5664,9 @@ const TOUR_STEPS = [
   {
     ensureView: "skills",
     sidebar: true,
-    target: () => "#open-glossary",
-    title: "术语看不懂？",
-    body: "随时点这里查看术语说明，也可以重放这段导览。",
+    target: () => "#open-about",
+    title: "项目信息与术语",
+    body: "点左下角这里查看项目信息、术语说明，也可以重放这段导览。",
   },
 ];
 
@@ -5823,7 +5827,7 @@ function endTour(completed = false) {
   if (isMobileLayout()) closeMobileMenu();
   const prev = tourState.prevFocus;
   tourState.prevFocus = null;
-  if (completed) showToast("导览完成 — 随时可在左侧「?」里重看");
+  if (completed) showToast("导览完成 — 随时可在左下角「关于 Skill Master」里重看");
   if (prev && prev.isConnected) {
     try {
       prev.focus({ preventScroll: true });
@@ -5858,8 +5862,8 @@ document.addEventListener("keydown", (e) => {
     showTourStep(tourState.index - 1);
   }
 });
-$("#glossary-replay-guide")?.addEventListener("click", () => {
-  const dlg = $("#glossary-dialog");
+$("#about-replay-guide")?.addEventListener("click", () => {
+  const dlg = $("#about-dialog");
   if (dlg?.open) dlg.close();
   startTour();
 });
