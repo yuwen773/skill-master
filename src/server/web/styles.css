@@ -386,12 +386,12 @@ html[data-theme="ember"] {
   inset: 0;
   z-index: 0;
   opacity: 0;
-  will-change: opacity;
   transition: opacity var(--dur-ambient) var(--ease-standard);
 }
 .arc-theme-veil.is-fading {
   opacity: 1;
   transition: none;
+  will-change: opacity;
 }
 
 .mobile-topbar {
@@ -964,8 +964,6 @@ html[data-theme="ember"] {
   opacity: 0;
   transition:
     transform var(--dur-fast) var(--ease-spring-snappy),
-    width var(--dur-fast) var(--ease-spring-snappy),
-    height var(--dur-fast) var(--ease-spring-snappy),
     opacity var(--dur-micro) var(--ease-standard);
 }
 .tab-indicator.is-ready { opacity: 1; }
@@ -1204,7 +1202,7 @@ input::placeholder, textarea::placeholder {
 }
 .skeleton-row {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) 84px 34px;
+  grid-template-columns: 24px minmax(0, 1fr) 84px 34px;
   align-items: center;
   gap: 14px;
   padding: 12px;
@@ -1357,7 +1355,7 @@ input::placeholder, textarea::placeholder {
 
 .arc-row {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto auto;
+  grid-template-columns: 24px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 14px;
   padding: 9px 12px;
@@ -1865,6 +1863,7 @@ button.cold-name {
   font-size: 12px;
   color: var(--ink-2);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   /* No nested scrollbar: clamp to 2 lines until explicitly expanded */
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1890,11 +1889,6 @@ button.cold-name {
 }
 .updates-checked-meta {
   margin-top: 4px;
-}
-.snapshots-panel-scroll {
-  max-height: calc(100dvh - 270px);
-  overflow-y: auto;
-  padding-right: 2px;
 }
 .suite-member-row {
   display: flex;
@@ -2546,7 +2540,7 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
   position: fixed;
   left: 50%;
   bottom: 22px;
-  z-index: 40;
+  z-index: var(--z-dock);
   background: rgba(18, 20, 28, 0.92);
   backdrop-filter: blur(12px);
   color: #f4f6fc;
@@ -2860,6 +2854,12 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
     transform: translate3d(0, 0, 0);
   }
 
+  /* Page-level scroll padding: canvas-body does not scroll on mobile */
+  html { scroll-padding-top: 64px; scroll-padding-bottom: 104px; }
+  /* iOS Safari zooms into inputs under 16px on focus */
+  .arc-shell input, .arc-shell select, .arc-shell textarea { font-size: 16px !important; }
+  .btn-link { min-height: 40px; }
+
   .arc-canvas {
     flex: 1;
     height: auto;
@@ -2875,6 +2875,7 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
     min-height: auto;
     overflow: visible;
   }
+  .arc-bottom { flex-wrap: wrap; row-gap: 6px; }
   .canvas-bar { padding: 14px 16px 12px; }
   .canvas-subbar { padding: 10px 16px; }
   .canvas-body { padding: 14px 16px 84px; }
@@ -2882,12 +2883,12 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
   .inline-search { width: 100%; flex: 1; min-width: 150px; }
   .suite-body { padding-left: 8px; margin-left: 8px; }
   .arc-row {
-    grid-template-columns: 16px minmax(0, 1fr) auto;
+    grid-template-columns: 24px minmax(0, 1fr) auto;
     gap: 10px;
     padding: 9px 10px;
   }
   .skeleton-row {
-    grid-template-columns: 16px minmax(0, 1fr) 34px;
+    grid-template-columns: 24px minmax(0, 1fr) 34px;
     gap: 10px;
     padding: 10px;
   }
