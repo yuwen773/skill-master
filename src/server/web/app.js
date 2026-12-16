@@ -5606,6 +5606,17 @@ function maybeShowGuideWelcome() {
   dlg.showModal();
 }
 
+function findVisibleSkillRow() {
+  const rows = Array.from(document.querySelectorAll("#skills-list .arc-row"));
+  const visible = rows.filter((row) => {
+    const collapse = row.closest(".suite-collapse");
+    if (collapse && (collapse.getAttribute("aria-hidden") === "true" || collapse.inert)) return false;
+    const rect = row.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+  return visible.find((row) => !row.closest(".suite-group")) || visible[0] || null;
+}
+
 const TOUR_STEPS = [
   {
     target: () => "#fav-agents",
@@ -5621,7 +5632,7 @@ const TOUR_STEPS = [
   },
   {
     ensureView: "skills",
-    target: () => "#skills-list .arc-row",
+    target: () => findVisibleSkillRow(),
     fallback: () => "#skills-list",
     title: "开关即启用 / 暂存",
     body: "打开开关即启用，关闭即暂存（不删除文件，随时恢复）。点技能名可打开详情，分别控制每个工具里的副本或同步到其他工具。",
@@ -5693,7 +5704,7 @@ function positionTour(target) {
   const gap = 14;
   let left;
   let top;
-  const sidebarLike = sx < vw * 0.35 && sx + sw + gap + bw <= vw - 8;
+  const sidebarLike = Boolean(el.closest?.("#arc-sidebar")) && sx + sw + gap + bw <= vw - 8;
   if (sidebarLike) {
     left = sx + sw + gap;
     top = Math.min(Math.max(8, sy), vh - bh - 8);
@@ -5744,7 +5755,8 @@ async function showTourStep(index) {
   if (!tourState.active) return;
   let target = null;
   try {
-    target = document.querySelector(step.target());
+    const resolved = step.target();
+    target = typeof resolved === "string" ? document.querySelector(resolved) : resolved;
   } catch {}
   if (!target && step.fallback) target = document.querySelector(step.fallback());
   if (!target) {
