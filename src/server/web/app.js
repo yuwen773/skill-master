@@ -1756,7 +1756,10 @@ function renderHeatmapView() {
    ============================================================ */
 function formatSnapTime(iso) {
   if (!iso) return "-";
-  return String(iso).replace("T", " ").slice(0, 19);
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).replace("T", " ").slice(0, 19);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 function releaseNotesHtml(text) {
