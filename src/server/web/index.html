@@ -10,7 +10,9 @@
       var __saved = localStorage.getItem("sm.arc.theme.v2");
       if (!["mist", "periwinkle", "sunset", "glacier", "midnight", "ember"].includes(__saved)) {
         var __legacy = localStorage.getItem("sm.arc.theme");
-        __saved = (__legacy === "midnight" || __legacy === "ember") ? __legacy : "mist";
+        if (__legacy === "midnight" || __legacy === "ember") __saved = __legacy;
+        else if (__legacy) __saved = "mist";
+        else __saved = window.matchMedia("(prefers-color-scheme: dark)").matches ? "midnight" : "mist";
       }
       document.documentElement.dataset.theme = __saved;
       var __tc = document.querySelector('meta[name="theme-color"]');
@@ -179,7 +181,7 @@
             <button type="button" id="btn-discover-batch" class="pill-btn" hidden>查找仓库 (0)</button>
             <button type="button" id="btn-heatmap-refresh-top" class="pill-btn primary" hidden>刷新 30 天日志</button>
             <button type="button" id="btn-doctor-fix-all-top" class="pill-btn primary" hidden>一键修复全部</button>
-            <button type="button" id="btn-update-all-top" class="pill-btn primary" hidden>全部升级</button>
+            <button type="button" id="btn-update-all-top" class="pill-btn primary" hidden>升级已选 (0)</button>
             <button type="button" id="btn-check-updates" class="pill-btn primary">
               <span id="btn-check-text">检查更新</span>
             </button>
@@ -380,6 +382,26 @@
                 <button type="button" class="arc-tab" role="tab" id="tab-snapshots" aria-selected="false" aria-controls="snapshots-panel" data-updates-segment="snapshots" tabindex="-1">回滚快照 <span class="segment-count" id="snapshots-segment-count"></span></button>
               </div>
               <div class="list-meta updates-checked-meta" id="updates-checked-meta" role="status" aria-live="polite" hidden></div>
+              <div class="updates-filter-bar" id="updates-filter-bar">
+                <div class="arc-tabs" id="updates-status-filters" role="group" aria-label="按更新状态筛选">
+                  <button type="button" class="arc-tab active" data-updates-filter="all" aria-pressed="true">全部 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab" data-updates-filter="available" aria-pressed="false">待升级 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab" data-updates-filter="local-modified" aria-pressed="false">本地已改 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab" data-updates-filter="error" aria-pressed="false">检查失败 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab" data-updates-filter="untracked" aria-pressed="false">未关联 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab" data-updates-filter="latest" aria-pressed="false">已最新 <span class="uf-count"></span></button>
+                </div>
+                <div class="inline-search updates-search">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
+                  <input id="updates-search-input" type="search" placeholder="搜索技能或仓库..." aria-label="搜索待升级技能或仓库" />
+                </div>
+                <div class="updates-select-tools" id="updates-select-tools" hidden>
+                  <span class="list-meta">已选 <strong id="updates-selected-count">0</strong></span>
+                  <button type="button" class="btn-link" data-updates-select-all="1">全选可升级</button>
+                  <span aria-hidden="true">·</span>
+                  <button type="button" class="btn-link" data-updates-clear-selection="1">清除选择</button>
+                </div>
+              </div>
             </div>
 
             <div id="updates-panel" role="tabpanel" aria-labelledby="tab-updates">

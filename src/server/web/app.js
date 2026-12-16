@@ -102,6 +102,9 @@ const state = {
   expandedSuites: new Set(),
   expandedUpdateSuites: new Set(),
   updatesSegment: "updates",
+  updatesFilter: "available",
+  updatesQuery: "",
+  updatesSelected: new Set(),
   selectedDay: undefined, // undefined = auto-show latest active day; "" = user collapsed; "YYYY-MM-DD" = pinned day
   search: "",
   selected: new Set(),
@@ -573,12 +576,15 @@ function initPersistedAppearance() {
     if (savedTheme) {
       setArcTheme(savedTheme, false, false);
     } else {
-      // Preserve opt-in dark preferences from v1; migrate old auto-set light themes to calm silver default
+      // Preserve opt-in dark preferences from v1; migrate old auto-set light themes to calm silver default.
+      // First-time users follow the OS color scheme (not persisted, so OS changes still apply next load).
       const legacyTheme = localStorage.getItem("sm.arc.theme");
       if (legacyTheme === "midnight" || legacyTheme === "ember") {
         setArcTheme(legacyTheme, true, false);
-      } else {
+      } else if (legacyTheme) {
         setArcTheme("mist", false, false);
+      } else {
+        setArcTheme(window.matchMedia("(prefers-color-scheme: dark)").matches ? "midnight" : "mist", false, false);
       }
     }
   } catch {
@@ -852,8 +858,9 @@ function updateCanvasActions() {
   fixAllBtn.hidden = !(v === "doctor" && fixableDefects.length > 0);
   fixAllBtn.textContent = `一键修复全部 (${fixableDefects.length})`;
 
-  updAllBtn.hidden = !(v === "updates" && state.updatesSegment !== "snapshots" && availCount > 0);
-  updAllBtn.textContent = `全部升级 (${availCount})`;
+  const selCount = state.updatesSelected.size;
+  updAllBtn.hidden = !(v === "updates" && state.updatesSegment !== "snapshots" && selCount > 0);
+  updAllBtn.textContent = `升级已选 (${selCount})`;
 
   chkBtn.hidden = !(v === "updates" || (v === "skills" && !isEmptyAgentSpace));
   chkBtn.className = v === "updates" && availCount === 0 ? "pill-btn primary" : "pill-btn";
@@ -1798,27 +1805,14 @@ function formatSnapTime(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-function releaseNotesHtml(text) {
-  const trimmed = String(text ?? "").trim();
-  if (!trimmed) return "";
-  if (trimmed.length <= 120) {
-    return `<div class="release-notes"><div class="release-excerpt is-expanded">${esc(trimmed)}</div></div>`;
-  }
-  return `<div class="release-notes"><div class="release-excerpt">${esc(trimmed)}</div><button type="button" class="btn-link release-notes-toggle" data-toggle-release-notes aria-expanded="false">展开更新说明</button></div>`;
-}
-
 function renderSingleUpdateCard(u) {
   const meta = UPDATE_LABELS[u.status] ?? { label: u.status, cls: "pill" };
   const srcText = u.source.repo
     ? `${u.source.repo}${u.source.subpath ? " / " + u.source.subpath : ""}`
     : OWNER_LABELS[u.owner] ?? u.owner;
 
-  const trackBadge =
-    u.trackUsed === "release"
-      ? `<span class="pill trigger-auto">Release 正式版</span>`
-      : u.trackUsed === "main"
-        ? `<span class="pill">main 分支</span>`
-        : "";
+  const trackLabel =
+    u.trackUsed === "release" ? "渠道 Release 正式版" : u.trackUsed === "main" ? "渠道 main 分支" : "";
 
   const verBadge = u.remoteVersion
     ? `<span class="pill" style="font-family:var(--font-mono)">${esc(u.localVersion ? `${u.localVersion} → ${u.remoteVersion}` : u.remoteVersion)}</span>`
@@ -1826,14 +1820,12 @@ function renderSingleUpdateCard(u) {
       ? `<span class="pill" style="font-family:var(--font-mono)">${esc(u.localSha ?? "local")} → ${esc(u.remoteSha)}</span>`
       : "";
 
-  const copiesBadge =
-    u.copiesCount && u.copiesCount > 1
-      ? `<span class="pill">同步 ${u.copiesCount} 副本</span>`
-      : "";
+  const copiesLabel =
+    u.copiesCount && u.copiesCount > 1 ? `同步 ${u.copiesCount} 副本` : "";
 
-  const staleBadge =
+  const staleLabel =
     u.isStale && typeof u.staleDays === "number"
-      ? `<span class="pill warn" title="该外部技能上游超过 180 天未更新，可评估是否暂存">上游 ${u.staleDays} 天未更新<span class="sr-only">，可评估是否暂存</span></span>`
+      ? `<span class="sub-warn">上游 ${u.staleDays} 天未更新，可评估是否暂存</span>`
       : "";
 
   let sub = "";
@@ -1855,24 +1847,23 @@ function renderSingleUpdateCard(u) {
     sub = `来源：${esc(srcText)} · 当前已是最新版本。`;
   }
 
-  const notesHtml =
-    u.status === "update-available" && (u.releaseNotes || u.remoteCommitMessage)
-      ? releaseNotesHtml(u.releaseNotes || u.remoteCommitMessage)
-      : "";
+  // Secondary facts ride the sub line as plain text; title keeps only status + version pills.
+  const subBits = [trackLabel, copiesLabel, staleLabel].filter(Boolean);
+  if (subBits.length) sub += ` · ${subBits.join(" · ")}`;
 
   let actionBtn = "";
   if (u.status === "update-available") {
     actionBtn = `
-      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-        <button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(u.name)}">查看变更</button>
-        <button type="button" class="btn btn-primary btn-sm" data-apply-update="${esc(u.name)}">升级</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center">
+        <button type="button" class="btn-link" data-preview-update="${esc(u.name)}" aria-label="查看 ${esc(u.name)} 的变更">查看变更</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-apply-update="${esc(u.name)}" aria-label="升级 ${esc(u.name)}">升级</button>
       </div>
     `;
   } else if (u.status === "local-modified") {
     actionBtn = `
-      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-        <button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(u.name)}" data-preview-force="true">查看变更</button>
-        <button type="button" class="btn btn-warn btn-sm" data-force-update="${esc(u.name)}">备份并覆盖</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center">
+        <button type="button" class="btn-link" data-preview-update="${esc(u.name)}" data-preview-force="true" aria-label="查看 ${esc(u.name)} 的变更">查看变更</button>
+        <button type="button" class="btn btn-warn btn-sm" data-force-update="${esc(u.name)}" aria-label="备份并覆盖升级 ${esc(u.name)}">备份并覆盖</button>
       </div>
     `;
   } else if (u.status === "untracked") {
@@ -1882,28 +1873,24 @@ function renderSingleUpdateCard(u) {
     `;
   }
 
-  const channelBtn =
-    u.source.kind === "github" && u.source.repo
-      ? `<button type="button" class="btn-link" data-switch-channel="${esc(u.name)}" data-next-channel="${u.channel === "main" ? "stable" : "main"}">${u.channel === "main" ? "切回正式版 (Release)" : "追踪主干 (main)"}</button>`
+  const selectCheck =
+    u.status === "update-available"
+      ? `<input type="checkbox" class="upd-select-check" data-upd-select="${esc(u.name)}" ${state.updatesSelected.has(u.name) ? "checked" : ""} aria-label="选择 ${esc(u.name)} 加入批量升级">`
       : "";
 
   return `
     <div class="item-card">
       <div class="item-card-body">
         <div class="item-card-title">
+          ${selectCheck}
           <span style="font-family:var(--font-mono)">${esc(u.name)}</span>
           <span class="${meta.cls}">${esc(meta.label)}</span>
-          ${trackBadge}
           ${verBadge}
-          ${copiesBadge}
-          ${staleBadge}
         </div>
         <p class="item-card-sub">${sub}</p>
-        ${notesHtml}
       </div>
       <div class="card-actions-col">
         ${actionBtn}
-        ${channelBtn}
       </div>
     </div>
   `;
@@ -1924,11 +1911,111 @@ function setUpdatesSegment(segment, opts = {}) {
   });
   const updatesPanel = $("#updates-panel");
   const snapshotsPanel = $("#snapshots-panel");
+  const filterBar = $("#updates-filter-bar");
+  if (filterBar) filterBar.hidden = segment !== "updates";
   if (updatesPanel) updatesPanel.hidden = state.updatesSegment !== "updates";
   if (snapshotsPanel) snapshotsPanel.hidden = state.updatesSegment !== "snapshots";
   updateCanvasActions();
   syncSlidingPill($("#updates-segment-tabs"));
   if (state.updatesSegment === "snapshots") renderSnapshotsSection();
+}
+
+const UPD_FILTER_GROUPS = {
+  available: ["update-available"],
+  "local-modified": ["local-modified"],
+  error: ["error"],
+  untracked: ["untracked"],
+  latest: ["up-to-date", "local-owned"],
+};
+
+function updMatchesFilter(u) {
+  const f = state.updatesFilter;
+  if (f !== "all" && !(UPD_FILTER_GROUPS[f] ?? []).includes(u.status)) return false;
+  const q = state.updatesQuery.trim().toLowerCase();
+  if (q && !u.name.toLowerCase().includes(q) && !String(u.source?.repo ?? "").toLowerCase().includes(q)) return false;
+  return true;
+}
+
+function visibleAvailInRepo(repo) {
+  const r = String(repo).toLowerCase();
+  return state.updates.filter(
+    (u) =>
+      u.source?.repo?.toLowerCase() === r &&
+      u.status === "update-available" &&
+      (state.updatesFilter === "all" || updMatchesFilter(u))
+  );
+}
+
+function syncUpdatesSelectionUI() {
+  const availNames = new Set(state.updates.filter((u) => u.status === "update-available").map((u) => u.name));
+  for (const n of [...state.updatesSelected]) {
+    if (!availNames.has(n)) state.updatesSelected.delete(n);
+  }
+  document.querySelectorAll("[data-upd-select]").forEach((cb) => {
+    cb.checked = state.updatesSelected.has(cb.dataset.updSelect);
+  });
+  document.querySelectorAll("[data-upd-select-suite]").forEach((cb) => {
+    const members = visibleAvailInRepo(cb.dataset.updSelectSuite);
+    const sel = members.filter((u) => state.updatesSelected.has(u.name)).length;
+    cb.checked = sel > 0 && sel === members.length;
+    cb.indeterminate = sel > 0 && sel < members.length;
+  });
+  const tools = $("#updates-select-tools");
+  if (tools) {
+    tools.hidden = availNames.size === 0;
+    const cnt = $("#updates-selected-count");
+    if (cnt) cnt.textContent = String(state.updatesSelected.size);
+  }
+  updateCanvasActions();
+}
+
+async function confirmBulkUpgrade(names, title) {
+  if (names.length === 0) return;
+  const scriptByName = new Map((state.report?.skills ?? []).map((s) => [s.name, Boolean(s.hasScripts)]));
+  const updByName = new Map(state.updates.map((u) => [u.name, u]));
+  const scriptCount = names.filter((n) => scriptByName.get(n)).length;
+  const groups = new Map();
+  for (const n of names) {
+    const u = updByName.get(n);
+    const g = u?.source?.repo ?? "单独技能";
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(n);
+  }
+  const suiteGroups = [...groups.values()].filter((g) => g.length >= 2);
+  const items = [...groups.entries()].flatMap(([g, ns]) =>
+    ns.map((n) => {
+      const u = updByName.get(n);
+      const verSpan = u?.remoteVersion
+        ? `${u.localVersion ?? u.localSha ?? "local"} → ${u.remoteVersion}`
+        : u?.remoteSha
+          ? `${u.localSha ?? "local"} → ${u.remoteSha}`
+          : "";
+      const meta = [
+        g !== "单独技能" ? g : "",
+        verSpan,
+        u?.copiesCount > 1 ? `同步 ${u.copiesCount} 副本` : "",
+        scriptByName.get(n) ? "本地含脚本" : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return { name: n, meta };
+    })
+  );
+  const scopeDesc =
+    suiteGroups.length > 0
+      ? `共 ${names.length} 个技能，来自 ${groups.size} 个来源（含 ${suiteGroups.length} 个仓库套件）。`
+      : "";
+  const ok = await confirmAction({
+    title: title ?? `确认升级已选 ${names.length} 个技能？`,
+    desc: `${scopeDesc}将逐个拉取上游最新版本并同步到所有工具目录，升级前自动保存回滚快照；本地修改过的技能不在本次范围内。单项的完整 diff 与风险审计见各卡「查看变更」。`,
+    items,
+    note:
+      scriptCount > 0
+        ? `${scriptCount} 个已选技能本地含有脚本。若本次更新新增脚本或含高风险命令，会被风险门禁拦截、不会执行，并在结果弹窗中列明原因。`
+        : "若更新含新增脚本或高风险命令，会被风险门禁拦截、不会执行，并在结果弹窗中列明原因。",
+    okText: `确认升级 (${names.length})`,
+  });
+  if (ok) runApplyUpdates(names, false);
 }
 
 function renderUpdatesView() {
@@ -1943,6 +2030,19 @@ function renderUpdatesView() {
     segCountEl.textContent = avail > 0 ? `(${avail})` : "";
     syncSlidingPill($("#updates-segment-tabs"), true);
   }
+  document.querySelectorAll("[data-updates-filter]").forEach((chip) => {
+    const f = chip.dataset.updatesFilter;
+    const n =
+      f === "all"
+        ? state.updates.length
+        : state.updates.filter((u) => (UPD_FILTER_GROUPS[f] ?? []).includes(u.status)).length;
+    const cntEl = chip.querySelector(".uf-count");
+    if (cntEl) cntEl.textContent = `(${n})`;
+    const active = state.updatesFilter === f;
+    chip.classList.toggle("active", active);
+    chip.setAttribute("aria-pressed", String(active));
+  });
+  syncUpdatesSelectionUI();
   if ($("#view-updates")?.hidden) return;
 
   if (state.checkingUpdates && state.updates.length === 0) {
@@ -1991,12 +2091,27 @@ function renderUpdatesView() {
   }
   entries.sort((a, b) => a.rank - b.rank);
 
-  listEl.innerHTML = entries
-    .map((entry, entryIdx) => {
+  const visibleEntries = entries.filter((entry) => {
+    if (entry.kind === "single") return updMatchesFilter(entry.u);
+    const repoQ = state.updatesQuery.trim().toLowerCase();
+    entry.visibleItems = repoQ && entry.repo.toLowerCase().includes(repoQ) ? entry.items : entry.items.filter(updMatchesFilter);
+    return entry.visibleItems.length > 0;
+  });
+  const isLatestEntry = (entry) =>
+    entry.kind === "single"
+      ? entry.u.status === "up-to-date" || entry.u.status === "local-owned"
+      : entry.items.every((x) => x.status === "up-to-date" || x.status === "local-owned");
+  const showLatestInline = state.updatesFilter === "latest";
+  const mainEntries = showLatestInline ? visibleEntries : visibleEntries.filter((e) => !isLatestEntry(e));
+  const latestEntries = showLatestInline ? [] : visibleEntries.filter(isLatestEntry);
+
+  const renderEntry = (entry, entryIdx) => {
       if (entry.kind === "single") return renderSingleUpdateCard(entry.u);
-      const { repo, items, availItems } = entry;
+      const { repo, items } = entry;
+      const scopedItems = entry.visibleItems ?? items;
+      const scopedAvail = scopedItems.filter((x) => x.status === "update-available");
       const expanded = state.expandedUpdateSuites.has(repo);
-      const rep = availItems[0] ?? items[0];
+      const rep = scopedAvail[0] ?? scopedItems[0] ?? items[0];
       const allMain = items.every((x) => x.channel === "main");
       const trackBadge =
         rep.trackUsed === "release"
@@ -2004,28 +2119,46 @@ function renderUpdatesView() {
           : rep.trackUsed === "main"
             ? `<span class="pill">main 分支</span>`
             : "";
-      const verBadge = rep.remoteVersion ? `<span class="pill" style="font-family:var(--font-mono)">${esc(rep.remoteVersion)}</span>` : "";
-      const hasLocalModified = items.some((x) => x.status === "local-modified");
-      const hasError = items.some((x) => x.status === "error");
-      const hasUntracked = items.some((x) => x.status === "untracked");
+      const verBadge = rep.remoteVersion
+        ? `<span class="pill" style="font-family:var(--font-mono)">${esc(rep.localVersion ?? rep.localSha ?? "local")} → ${esc(rep.remoteVersion)}</span>`
+        : rep.remoteSha
+          ? `<span class="pill" style="font-family:var(--font-mono)">${esc(rep.localSha ?? "local")} → ${esc(rep.remoteSha)}</span>`
+          : "";
+      const hasLocalModified = scopedItems.some((x) => x.status === "local-modified");
+      const hasError = scopedItems.some((x) => x.status === "error");
+      const hasUntracked = scopedItems.some((x) => x.status === "untracked");
+      const scopedLatest = scopedItems.filter((x) => x.status === "up-to-date" || x.status === "local-owned").length;
+      const isScopedAll = scopedItems.length === items.length;
       const statusPill =
-        availItems.length > 0
-          ? `<span class="pill update-ready">${availItems.length}/${items.length} 待升级</span>`
+        scopedAvail.length > 0
+          ? `<span class="pill update-ready">${scopedAvail.length}/${items.length} 待升级</span>`
           : hasLocalModified
             ? `<span class="pill warn">含本地修改</span>`
             : hasError
               ? `<span class="pill danger">部分检查失败</span>`
               : hasUntracked
                 ? `<span class="pill">待关联</span>`
-                : `<span class="pill tool-on">整套 ${items.length} 个均最新</span>`;
+                : isScopedAll
+                  ? `<span class="pill tool-on">整套 ${items.length} 个均最新</span>`
+                  : `<span class="pill tool-on">已最新 ${scopedLatest}/${items.length}</span>`;
 
       const relLink = rep.releaseUrl
         ? ` · <a href="${esc(safeUrl(rep.releaseUrl))}" target="_blank" rel="noreferrer" class="btn-link">Release ↗</a>`
         : "";
       const dateStr = rep.remoteCommitDate ? ` · ${rep.remoteCommitDate.slice(0, 10)}` : "";
-      const notes = availItems.length > 0 ? (rep.releaseNotes || rep.remoteCommitMessage || "") : "";
+      const nMod = scopedItems.filter((x) => x.status === "local-modified").length;
+      const nLatest = scopedItems.filter((x) => x.status === "up-to-date" || x.status === "local-owned").length;
+      const nErr = scopedItems.filter((x) => x.status === "error").length;
+      const nUntracked = scopedItems.filter((x) => x.status === "untracked").length;
+      const memberBits = [
+        nMod > 0 ? `本地已改 ${nMod}` : "",
+        nLatest > 0 ? `已最新 ${nLatest}` : "",
+        nErr > 0 ? `检查失败 ${nErr}` : "",
+        nUntracked > 0 ? `未关联 ${nUntracked}` : "",
+      ].filter(Boolean);
+      const memberSummary = memberBits.length > 0 ? ` · ${memberBits.join(" · ")}` : "";
 
-      const membersHtml = items
+      const membersHtml = (entry.visibleItems ?? items)
         .map((m) => {
           const meta = UPDATE_LABELS[m.status] ?? { label: m.status, cls: "pill" };
           const ver = m.remoteVersion
@@ -2035,16 +2168,21 @@ function renderUpdatesView() {
               : "";
           const btn =
             m.status === "update-available"
-              ? `<div style="display:flex;gap:6px"><button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(m.name)}">查看变更</button><button type="button" class="btn btn-primary btn-sm" data-apply-update="${esc(m.name)}">升级</button></div>`
+              ? `<div style="display:flex;gap:6px;align-items:center"><button type="button" class="btn-link" data-preview-update="${esc(m.name)}" aria-label="查看 ${esc(m.name)} 的变更">查看变更</button><button type="button" class="btn btn-secondary btn-sm" data-apply-update="${esc(m.name)}" aria-label="升级 ${esc(m.name)}">升级</button></div>`
               : m.status === "local-modified"
-                ? `<div style="display:flex;gap:6px"><button type="button" class="btn btn-secondary btn-sm" data-preview-update="${esc(m.name)}" data-preview-force="true">查看变更</button><button type="button" class="btn btn-warn btn-sm" data-force-update="${esc(m.name)}">备份并覆盖</button></div>`
+                ? `<div style="display:flex;gap:6px;align-items:center"><button type="button" class="btn-link" data-preview-update="${esc(m.name)}" data-preview-force="true" aria-label="查看 ${esc(m.name)} 的变更">查看变更</button><button type="button" class="btn btn-warn btn-sm" data-force-update="${esc(m.name)}" aria-label="备份并覆盖升级 ${esc(m.name)}">备份并覆盖</button></div>`
                 : "";
+          const memberCheck =
+            m.status === "update-available"
+              ? `<input type="checkbox" class="upd-select-check" data-upd-select="${esc(m.name)}" ${state.updatesSelected.has(m.name) ? "checked" : ""} aria-label="选择 ${esc(m.name)} 加入批量升级">`
+              : "";
           return `
             <div class="suite-member-row">
-              <div>
+              <div style="display:flex;align-items:center;gap:6px;min-width:0">
+                ${memberCheck}
                 <span style="font-family:var(--font-mono);font-weight:600">${esc(m.name)}</span>
-                <span class="${meta.cls}" style="margin-left:6px">${esc(meta.label)}</span>
-                ${ver ? `<span style="margin-left:8px;font-family:var(--font-mono);font-size:11.5px;color:var(--muted)">${esc(ver)}</span>` : ""}
+                <span class="${meta.cls}">${esc(meta.label)}</span>
+                ${ver ? `<span style="font-family:var(--font-mono);font-size:11.5px;color:var(--muted)">${esc(ver)}</span>` : ""}
               </div>
               <div>${btn}</div>
             </div>
@@ -2056,6 +2194,7 @@ function renderUpdatesView() {
       return `
         <div class="suite-group ${expanded ? "expanded" : ""}">
           <div class="suite-header" data-toggle-update-suite="${esc(repo)}">
+            ${scopedAvail.length > 0 ? `<input type="checkbox" class="upd-select-check suite-select-check" data-upd-select-suite="${esc(repo)}" aria-label="选择整套 ${esc(repo)} 的可升级技能">` : ""}
             <button type="button" class="suite-head-left suite-trigger" data-toggle-update-suite="${esc(repo)}" aria-expanded="${expanded}" aria-controls="${esc(panelId)}">
               <span class="suite-chevron" aria-hidden="true">${ICON_CHEVRON}</span>
               <div>
@@ -2066,22 +2205,29 @@ function renderUpdatesView() {
                   ${trackBadge}
                   ${verBadge}
                 </div>
-                <div class="suite-sub">同仓库套件已聚合${dateStr}${relLink} · 点击展开单个成员</div>
+                <div class="suite-sub">同仓库套件已聚合${dateStr}${relLink}${memberSummary} · 点击展开单个成员</div>
               </div>
             </button>
             <div class="suite-head-right">
-              <button type="button" class="btn-link" data-switch-suite-channel="1" data-suite-repo="${esc(repo)}" data-next-channel="${allMain ? "stable" : "main"}">${allMain ? "整套切回正式版" : "整套追踪 main"}</button>
-              ${availItems.length > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-update-suite="1" data-suite-repo="${esc(repo)}" data-suite-ver="${esc(rep.remoteVersion ?? "最新版")}">升级整套 (${availItems.length})</button>` : ""}
+              <button type="button" class="btn-link" data-switch-suite-channel="1" data-suite-repo="${esc(repo)}" data-next-channel="${allMain ? "stable" : "main"}" aria-label="将整套 ${esc(repo)} 切换到${allMain ? "正式版 (Release)" : "主干 (main)"}频道">${allMain ? "切到正式版 (Release)" : "切到主干 (main)"}</button>
+              ${scopedAvail.length > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-update-suite="1" data-suite-repo="${esc(repo)}" data-suite-ver="${esc(rep.remoteVersion ?? "最新版")}">升级整套 (${scopedAvail.length})</button>` : ""}
             </div>
           </div>
-          ${notes ? `<div class="suite-notes-wrap">${releaseNotesHtml(notes)}</div>` : ""}
           <div class="suite-collapse" id="${esc(panelId)}" aria-hidden="${!expanded}" ${expanded ? "" : "inert"}>
             <div class="suite-body">${membersHtml}</div>
           </div>
         </div>
       `;
-    })
-    .join("");
+  };
+
+  let html = mainEntries.map((entry, i) => renderEntry(entry, i)).join("");
+  if (visibleEntries.length === 0) {
+    html = `<div class="empty-state">没有符合当前筛选的技能。<div style="margin-top:12px"><button type="button" class="btn btn-secondary btn-sm" data-clear-updates-filter="1">清除筛选</button></div></div>`;
+  } else if (latestEntries.length > 0) {
+    html += `<details class="updates-latest-disclosure"><summary>已是最新 / 本地自管（${latestEntries.length} 项）</summary><div class="update-cards" style="margin-top:10px">${latestEntries.map((entry, i) => renderEntry(entry, `latest-${i}`)).join("")}</div></details>`;
+  }
+  listEl.innerHTML = html;
+  syncUpdatesSelectionUI();
 
   renderSnapshotsSection();
 }
@@ -2182,9 +2328,8 @@ function renderDoctorView() {
             <div class="item-card-body">
               <div class="item-card-title">
                 <span class="${sevCls}">${sevLabel}</span>
-                <span class="pill">${esc(catLabel)}</span>
                 <span style="font-family:var(--font-mono)">${esc(d.skill)}</span>
-                <span class="pill">${esc(getAgentMeta(d.agent).label)}</span>
+                <span class="list-meta">${esc(catLabel)} · ${esc(getAgentMeta(d.agent).label)}</span>
               </div>
               <p class="item-card-sub">${esc(d.detail)}</p>
               <p class="item-card-tip">建议处理：${esc(d.suggestion)}</p>
@@ -2305,7 +2450,6 @@ async function openDrawer(skillName) {
       <span class="pill ${sk.hasScripts ? "warn" : ""}">
         ${sk.hasScripts ? `含可执行脚本 (${sk.scriptFiles.length})` : "纯文档指南"}
       </span>
-      ${sk.lineCount ? `<span class="pill">${sk.lineCount} 行</span>` : ""}
       <span class="pill">${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</span>
     `;
     $("#drawer-desc").textContent = sk.description || "该技能未填写简介，可阅读下方原文了解用途。";
@@ -2362,12 +2506,18 @@ async function openDrawer(skillName) {
       .join("");
 
     if (sk.source.repo) {
+      const curChannel = sk.source.channel === "main" ? "main" : "stable";
+      const nextChannel = curChannel === "main" ? "stable" : "main";
       $("#drawer-source").innerHTML = `
         <div>
           <strong>${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</strong><br/>
-          <a href="${esc(safeUrl(`https://github.com/${sk.source.repo}`))}" target="_blank" rel="noreferrer" class="btn-link">github.com/${esc(sk.source.repo)}${sk.source.subpath ? "/" + esc(sk.source.subpath) : ""} ↗</a>
+          <a href="${esc(safeUrl(`https://github.com/${sk.source.repo}`))}" target="_blank" rel="noreferrer" class="btn-link">github.com/${esc(sk.source.repo)}${sk.source.subpath ? "/" + esc(sk.source.subpath) : ""} ↗</a><br/>
+          <span style="color:var(--muted)">当前频道：${curChannel === "main" ? "追踪主干 (main)" : "正式版 (Release)"}</span>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" data-bind="${esc(sk.name)}" data-repo="${esc(sk.source.repo)}" data-subpath="${esc(sk.source.subpath ?? "")}">修改仓库</button>
+        <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap">
+          <button type="button" class="btn btn-secondary btn-sm" data-switch-channel="${esc(sk.name)}" data-next-channel="${nextChannel}" aria-label="将 ${esc(sk.name)} 切换到${nextChannel === "main" ? "主干 (main)" : "正式版 (Release)"}频道">切到${nextChannel === "main" ? "主干 (main)" : "正式版 (Release)"}</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-bind="${esc(sk.name)}" data-repo="${esc(sk.source.repo)}" data-subpath="${esc(sk.source.subpath ?? "")}">修改仓库</button>
+        </div>
       `;
     } else if (sk.owner === "local-dev-repo" || sk.owner === "app-bundled") {
       $("#drawer-source").innerHTML = `<div><strong>${esc(OWNER_LABELS[sk.owner])}</strong><br/><span style="color:var(--muted)">由本机仓库或对应软件自行维护</span></div>`;
@@ -2613,7 +2763,9 @@ function confirmAction({ title, desc, items = [], changelog = "", note = "", dan
     const itemsEl = $("#confirm-items");
     if (items.length > 0) {
       itemsEl.hidden = false;
-      itemsEl.innerHTML = items.map((n) => `<span class="pill">${esc(n)}</span>`).join("");
+      itemsEl.innerHTML = items
+        .map((n) => `<span class="pill">${esc(typeof n === "string" ? n : n.meta ? `${n.name} · ${n.meta}` : n.name)}</span>`)
+        .join("");
     } else itemsEl.hidden = true;
 
     const clEl = $("#confirm-changelog");
@@ -4365,17 +4517,32 @@ $("#btn-refresh").addEventListener("click", () => {
 $("#btn-heatmap-refresh-top").addEventListener("click", () => runRefreshTelemetry(false));
 $("#btn-doctor-fix-all-top").addEventListener("click", runDoctorFixAll);
 $("#btn-check-updates").addEventListener("click", () => runCheckUpdates(false));
-$("#btn-update-all-top").addEventListener("click", async () => {
-  const names = state.updates.filter((u) => u.status === "update-available").map((u) => u.name);
+$("#btn-update-all-top").addEventListener("click", () => {
+  const names = state.updates
+    .filter((u) => u.status === "update-available" && state.updatesSelected.has(u.name))
+    .map((u) => u.name);
   if (names.length === 0) return;
-  const ok = await confirmAction({
-    title: `确认升级全部 ${names.length} 个可更新技能？`,
-    desc: "将逐个拉取上游最新版本并同步到所有工具目录。",
-    items: names,
-    note: "每个技能升级前都会自动保存回滚快照，并跳过你在本地修改过的技能。",
-    okText: `确认升级 (${names.length})`,
-  });
-  if (ok) runApplyUpdates(names, false);
+  confirmBulkUpgrade(names);
+});
+
+$("#updates-search-input")?.addEventListener("input", (e) => {
+  state.updatesQuery = e.target.value;
+  renderUpdatesView();
+});
+
+document.addEventListener("change", (e) => {
+  const cb = e.target.closest?.("[data-upd-select], [data-upd-select-suite]");
+  if (!cb) return;
+  if (cb.dataset.updSelect) {
+    if (cb.checked) state.updatesSelected.add(cb.dataset.updSelect);
+    else state.updatesSelected.delete(cb.dataset.updSelect);
+  } else {
+    for (const u of visibleAvailInRepo(cb.dataset.updSelectSuite)) {
+      if (cb.checked) state.updatesSelected.add(u.name);
+      else state.updatesSelected.delete(u.name);
+    }
+  }
+  syncUpdatesSelectionUI();
 });
 
 $("#btn-discover-batch").addEventListener("click", openBatchDiscoverModal);
@@ -4878,21 +5045,10 @@ document.addEventListener("click", (e) => {
   const updSuite = e.target.closest("[data-update-suite]");
   if (updSuite) {
     const repo = updSuite.dataset.suiteRepo;
-    const names = state.updates
-      .filter((u) => u.source?.repo?.toLowerCase() === repo?.toLowerCase() && u.status === "update-available")
-      .map((u) => u.name);
+    const names = visibleAvailInRepo(repo).map((u) => u.name);
     if (names.length === 0) { showToast("该套件当前没有可升级的技能，请先重新检查更新"); return; }
     const ver = updSuite.dataset.suiteVer;
-    const repUpd = state.updates.find((u) => u.source?.repo?.toLowerCase() === repo?.toLowerCase() && u.status === "update-available");
-    const notes = repUpd?.releaseNotes || repUpd?.remoteCommitMessage || "";
-    confirmAction({
-      title: `确认升级整套「${repo}」至 ${ver}（${names.length} 个技能）？`,
-      desc: "将统一拉取对应版本并同步到所有工具目录。",
-      items: names,
-      changelog: notes,
-      note: "升级前自动保存每个技能的当前旧版快照，随时可回滚。含 HIGH 风险/新增脚本的技能将被风险门禁拦截，需逐个查看 Diff 后确认。",
-      okText: `确认升级 (${names.length})`,
-    }).then((ok) => { if (ok) runApplyUpdates(names, false); });
+    confirmBulkUpgrade(names, `确认升级整套「${repo}」至 ${ver}（${names.length} 个技能）？`);
     return;
   }
 
@@ -4990,7 +5146,7 @@ document.addEventListener("click", (e) => {
   }
 
   const updSuiteToggle = e.target.closest("[data-toggle-update-suite]");
-  if (updSuiteToggle) {
+  if (updSuiteToggle && !e.target.closest(".upd-select-check")) {
     const repo = updSuiteToggle.dataset.toggleUpdateSuite;
     const willExpand = !state.expandedUpdateSuites.has(repo);
     if (willExpand) state.expandedUpdateSuites.add(repo);
@@ -5014,15 +5170,33 @@ document.addEventListener("click", (e) => {
     return;
   }
 
-  const notesToggle = e.target.closest("[data-toggle-release-notes]");
-  if (notesToggle) {
-    e.stopPropagation();
-    const excerpt = notesToggle.closest(".release-notes")?.querySelector(".release-excerpt");
-    if (excerpt) {
-      const expanded = excerpt.classList.toggle("is-expanded");
-      notesToggle.setAttribute("aria-expanded", String(expanded));
-      notesToggle.textContent = expanded ? "收起更新说明" : "展开更新说明";
+  const updFilterChip = e.target.closest("[data-updates-filter]");
+  if (updFilterChip) {
+    state.updatesFilter = updFilterChip.dataset.updatesFilter;
+    renderUpdatesView();
+    return;
+  }
+
+  if (e.target.closest("[data-clear-updates-filter]")) {
+    state.updatesFilter = "all";
+    state.updatesQuery = "";
+    const inp = $("#updates-search-input");
+    if (inp) inp.value = "";
+    renderUpdatesView();
+    return;
+  }
+
+  if (e.target.closest("[data-updates-select-all]")) {
+    for (const u of state.updates) {
+      if (u.status === "update-available") state.updatesSelected.add(u.name);
     }
+    syncUpdatesSelectionUI();
+    return;
+  }
+
+  if (e.target.closest("[data-updates-clear-selection]")) {
+    state.updatesSelected.clear();
+    syncUpdatesSelectionUI();
     return;
   }
 
