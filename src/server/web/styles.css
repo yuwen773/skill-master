@@ -2958,6 +2958,12 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
   }
 }
 
+@media (max-width: 640px) {
+  .hm-calendar-grid, .sk-cal-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .item-card { flex-direction: column; align-items: stretch; }
+  .card-actions-col { flex-direction: row; flex-wrap: wrap; align-items: center; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-micro: 0.01ms;

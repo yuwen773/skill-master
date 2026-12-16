@@ -352,7 +352,7 @@ function syncAllSlidingPills(instant = false) {
     pillRafId = 0;
     pillForceInstant = false;
     measureAndApplyPills(
-      [$("#status-filters"), $("#group-mode-toggle"), $("#doctor-category-filters")],
+      [$("#status-filters"), $("#group-mode-toggle"), $("#doctor-category-filters"), $("#updates-segment-tabs")],
       useInstant
     );
   });
@@ -602,7 +602,7 @@ function initPersistedAppearance() {
       syncAllSlidingPills(true);
       updateToastLift();
     });
-    for (const el of [$("#arc-canvas"), $("#status-filters"), $("#group-mode-toggle"), $("#doctor-category-filters"), $("#batch-dock")]) {
+    for (const el of [$("#arc-canvas"), $("#status-filters"), $("#group-mode-toggle"), $("#doctor-category-filters"), $("#updates-segment-tabs"), $("#batch-dock")]) {
       if (el) ro.observe(el);
     }
   } else {
@@ -748,7 +748,13 @@ function renderAll() {
 
 function updateCanvasTitle() {
   const custom = VIEW_TITLES[state.view];
-  const nextTitle = custom ?? getAgentSpaceTitle(state.agent);
+  let nextTitle = custom ?? getAgentSpaceTitle(state.agent);
+  // Non-skills views always show global data; say so when a space is selected.
+  if (custom && state.agent !== "all" && state.view !== "skills") {
+    nextTitle = `${custom}（全部空间）`;
+  }
+  const mobileTitle = $("#mobile-page-title");
+  if (mobileTitle) mobileTitle.textContent = nextTitle;
   const h1 = $("#page-title");
   if (h1.textContent !== nextTitle) {
     h1.textContent = nextTitle;
@@ -850,7 +856,7 @@ function updateCanvasActions() {
   updAllBtn.textContent = `全部升级 (${availCount})`;
 
   chkBtn.hidden = !(v === "updates" || (v === "skills" && !isEmptyAgentSpace));
-  chkBtn.className = v === "updates" && availCount > 0 ? "pill-btn" : "pill-btn primary";
+  chkBtn.className = v === "updates" && availCount === 0 ? "pill-btn primary" : "pill-btn";
 
   refreshBtn.hidden = v === "install";
 }
@@ -941,7 +947,7 @@ function renderHeaderMetaAndFilters() {
 
   setCounterText($("#meta-active"), scope.activeCount);
   setCounterText($("#meta-stashed"), scope.stashedCount);
-  $("#meta-goto-stashed").style.color = scope.stashedCount > 0 ? "var(--accent)" : "var(--muted)";
+  $("#meta-goto-stashed").style.color = scope.stashedCount > 0 ? "var(--accent-text, var(--accent))" : "var(--muted)";
   setCounterText(
     $("#meta-tracked"),
     scope.totalCount > 0 ? `${scope.trackedCount}/${scope.totalCount}` : "0"
@@ -1350,14 +1356,16 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
     }),
   ].join("");
 
+  const switchScopeLabel = state.agent === "all" ? "全部工具" : getAgentMeta(state.agent).label;
+  const switchMultiCopy = state.agent === "all" && sk.activeAgents.length + sk.stashedAgents.length > 1;
   const actionControls = isStashedView
     ? `
       <span class="row-status-tag">${isPartiallyStashed ? "部分暂存" : "已暂存"}</span>
       <button type="button" class="btn btn-ok btn-sm" data-restore-stashed="${esc(sk.name)}" title="恢复此技能所有已暂存的 AI 工具副本">恢复</button>
     `
     : `
-      ${!isOn ? `<span class="row-status-tag">已暂存</span>` : ""}
-      <button type="button" class="arc-switch" role="switch" aria-checked="${isOn}" aria-label="启用 ${esc(sk.name)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}" title="${isOn ? "点击暂存（不删文件，随时恢复）" : "点击恢复启用"}"></button>
+      ${switchMultiCopy ? `<span class="row-status-tag">全部工具</span>` : !isOn ? `<span class="row-status-tag">已暂存</span>` : ""}
+      <button type="button" class="arc-switch" role="switch" aria-checked="${isOn}" aria-label="在${esc(switchScopeLabel)}中启用 ${esc(sk.name)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}" title="${isOn ? `点击暂存（不删文件，随时恢复）${switchMultiCopy ? "，作用于全部工具副本" : ""}` : "点击恢复启用"}"></button>
     `;
 
   return `
@@ -1674,8 +1682,28 @@ function renderHeatmapView() {
     })
     .join("");
   $("#hm-agent-legend").textContent = agentOrder
-    .map((a) => `${a.label} ${byAgent[a.id] ?? 0}`)
+    .map((a) => {
+      const n = byAgent[a.id] ?? 0;
+      const pct = grandTotal > 0 ? Math.round((n / grandTotal) * 100) : 0;
+      return `${a.label} ${n} (${pct}%)`;
+    })
     .join(" · ");
+  document.querySelectorAll("[data-agent-dot]").forEach((dot) => {
+    const meta = getAgentMeta(dot.dataset.agentDot);
+    if (meta?.color) dot.style.background = meta.color;
+  });
+  {
+    const peak = daily.reduce((best, d) => (!best || d.total > best.total ? d : best), null);
+    const totalCalls = daily.reduce((sum, d) => sum + d.total, 0);
+    const range = daily.length ? `${daily[0].date} 至 ${daily[daily.length - 1].date}` : "";
+    const gridEl = $("#hm-calendar-grid");
+    if (gridEl) {
+      gridEl.setAttribute(
+        "aria-label",
+        `近 30 天每日调用次数，${range}，共 ${totalCalls} 次${peak ? `，峰值 ${peak.date} ${peak.total} 次` : ""}`
+      );
+    }
+  }
 
   // 30-day calendar heatmap cells
   const daily = tel.daily;
@@ -1723,8 +1751,8 @@ function renderHeatmapView() {
         const wA = (a / maxHits) * 100;
         return `
           <div class="hm-bar-row" data-open-drawer="${esc(sk.name)}" title="点击查看 ${esc(sk.name)} 详情（Claude ${c} / Codex ${x} / Antigravity ${a}）">
-            <button type="button" class="hm-bar-name" data-open-drawer="${esc(sk.name)}" aria-haspopup="dialog" aria-label="查看技能 ${esc(sk.name)} 详情">${esc(sk.name)}</button>
-            <div class="hm-bar-track">
+            <button type="button" class="hm-bar-name" data-open-drawer="${esc(sk.name)}" aria-haspopup="dialog" aria-label="查看技能 ${esc(sk.name)} 详情（Claude ${c} 次、Codex ${x} 次、Antigravity ${a} 次）">${esc(sk.name)}</button>
+            <div class="hm-bar-track" aria-hidden="true">
               ${wC > 0 ? `<div class="hm-bar-seg" style="width:${wC.toFixed(1)}%;background:${esc(getAgentMeta("claude").color)}"></div>` : ""}
               ${wX > 0 ? `<div class="hm-bar-seg" style="width:${wX.toFixed(1)}%;background:${esc(getAgentMeta("codex").color)}"></div>` : ""}
               ${wA > 0 ? `<div class="hm-bar-seg" style="width:${wA.toFixed(1)}%;background:${esc(getAgentMeta("agents").color)}"></div>` : ""}
@@ -1913,6 +1941,7 @@ function renderUpdatesView() {
   if (segCountEl) {
     const avail = state.updates.filter((u) => u.status === "update-available").length;
     segCountEl.textContent = avail > 0 ? `(${avail})` : "";
+    syncSlidingPill($("#updates-segment-tabs"), true);
   }
   if ($("#view-updates")?.hidden) return;
 
@@ -3421,8 +3450,6 @@ async function confirmBatchDiscoverBind() {
     });
     state.report = data.report;
     $("#discover-dialog").close();
-    renderAll();
-    if (state.drawerSkill) openDrawer(state.drawerSkill);
     const boundItems = data.bound || [];
     const prevBindings = data.previousBindings || [];
     const okN = boundItems.length;
@@ -3735,7 +3762,11 @@ const installSearchState = { seq: 0 };
 async function runInstallSearch(e) {
   e.preventDefault();
   const q = $("#install-search-input").value.trim();
-  if (!q) return;
+  if (!q) {
+    showToast("请输入技能名或 GitHub 链接");
+    $("#install-search-input").focus();
+    return;
+  }
   const reqSeq = ++installSearchState.seq;
   const btn = $("#install-search-btn");
   const warnEl = $("#install-search-warnings");
@@ -4315,6 +4346,9 @@ $("#btn-batch-clear").addEventListener("click", () => {
 });
 
 $("#btn-refresh").addEventListener("click", () => {
+  const btn = $("#btn-refresh");
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
   animateSwap(
     $("#btn-refresh svg"),
     [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
@@ -4325,7 +4359,8 @@ $("#btn-refresh").addEventListener("click", () => {
     .catch((err) => {
       if (!state.report) renderInitialLoadError(err);
       showToast(`刷新失败：${err.message}`);
-    });
+    })
+    .finally(() => { btn.disabled = false; });
 });
 $("#btn-heatmap-refresh-top").addEventListener("click", () => runRefreshTelemetry(false));
 $("#btn-doctor-fix-all-top").addEventListener("click", runDoctorFixAll);
@@ -4412,7 +4447,9 @@ $("#bind-repo").addEventListener("input", () => {
 });
 $("#bind-unbind-btn").addEventListener("click", async () => {
   const name = $("#bind-skill-name").textContent;
-  if (!name) return;
+  const unbindBtn = $("#bind-unbind-btn");
+  if (!name || unbindBtn.disabled) return;
+  unbindBtn.disabled = true;
   try {
     const data = await api("/api/unbind", {
       method: "POST",
@@ -4443,6 +4480,8 @@ $("#bind-unbind-btn").addEventListener("click", async () => {
     } : null);
   } catch (err) {
     showDetectStatus(`解除关联失败：${err.message}`, "danger");
+  } finally {
+    unbindBtn.disabled = false;
   }
 });
 $("#bind-subpath").addEventListener("input", () => {
@@ -4790,7 +4829,10 @@ document.addEventListener("click", (e) => {
   const rbSnap = e.target.closest("[data-rollback-snap]");
   if (rbSnap) {
     e.stopPropagation();
-    runRollbackSnapshot(rbSnap.dataset.rollbackSnap, rbSnap.dataset.rollbackSkill);
+    if (rbSnap.disabled) return;
+    rbSnap.disabled = true;
+    runRollbackSnapshot(rbSnap.dataset.rollbackSnap, rbSnap.dataset.rollbackSkill)
+      .finally(() => { rbSnap.disabled = false; });
     return;
   }
 
@@ -5003,7 +5045,8 @@ function handleRouteHashChange() {
   lastHandledHash = location.hash;
   const route = parseHashRoute();
   if (!route.view) return;
-  if (route.agent) state.agent = route.agent;
+  if (route.view === "skills") state.agent = route.agent ?? "all";
+  else if (route.agent) state.agent = route.agent;
   if (route.updatesSegment) state.updatesSegment = route.updatesSegment;
   switchView(route.view, { fromHash: true });
 }
