@@ -177,29 +177,49 @@
               <button type="button" class="arc-tab active" data-filter="all" aria-pressed="true">全部</button>
               <button type="button" class="arc-tab" data-filter="active" aria-pressed="false">已启用</button>
               <button type="button" class="arc-tab" data-filter="stashed" aria-pressed="false">已暂存</button>
-              <button type="button" class="arc-tab" data-filter="auto" aria-pressed="false">自动触发</button>
-              <button type="button" class="arc-tab" data-filter="slash-only" aria-pressed="false">仅 /命令</button>
-              <button type="button" class="arc-tab" data-filter="cold" aria-pressed="false" hidden>30天未用</button>
-              <button type="button" class="arc-tab" data-filter="untracked" aria-pressed="false" hidden>未关联仓库</button>
+              <button type="button" class="arc-tab" data-filter="cold" aria-pressed="false" hidden>未用</button>
             </div>
             <div class="subbar-right">
               <div class="inline-search">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
                 <input id="search-input" type="search" placeholder="筛选当前列表 (按 / 聚焦)..." aria-label="筛选当前技能列表" />
               </div>
-              <div class="select-wrap" id="sort-select-wrap">
-                <select id="sort-select" class="select-input" title="排序方式" aria-label="排序方式">
-                  <option value="active-first">已启用优先</option>
-                  <option value="stashed-first">已暂存优先</option>
-                  <option value="hits-desc">30天调用高→低</option>
-                  <option value="hits-asc">30天调用低→高</option>
-                  <option value="name">名称 A-Z</option>
-                </select>
-                <svg class="select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-              </div>
-              <div class="arc-tabs" id="group-mode-toggle" role="group" aria-label="分组方式">
-                <button type="button" class="arc-tab active" data-group-mode="suite" aria-pressed="true">按套件</button>
-                <button type="button" class="arc-tab" data-group-mode="flat" aria-pressed="false">平铺</button>
+              <div class="view-menu-wrap" id="view-menu-wrap">
+                <button type="button" class="pill-btn view-menu-trigger" id="view-menu-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="view-menu-panel">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
+                  <span>视图</span>
+                  <span class="view-menu-badge" id="view-menu-badge" hidden></span>
+                </button>
+                <div class="view-menu-panel" id="view-menu-panel" role="dialog" aria-label="排序、分组与更多筛选" hidden>
+                  <div class="view-menu-group">
+                    <div class="view-menu-label">排序</div>
+                    <div class="select-wrap" id="sort-select-wrap">
+                      <select id="sort-select" class="select-input" title="排序方式" aria-label="排序方式">
+                        <option value="active-first">已启用优先</option>
+                        <option value="stashed-first">已暂存优先</option>
+                        <option value="hits-desc">30天调用高→低</option>
+                        <option value="hits-asc">30天调用低→高</option>
+                        <option value="name">名称 A-Z</option>
+                      </select>
+                      <svg class="select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </div>
+                  </div>
+                  <div class="view-menu-group">
+                    <div class="view-menu-label">分组</div>
+                    <div class="arc-tabs" id="group-mode-toggle" role="group" aria-label="分组方式">
+                      <button type="button" class="arc-tab active" data-group-mode="suite" aria-pressed="true">按套件</button>
+                      <button type="button" class="arc-tab" data-group-mode="flat" aria-pressed="false">平铺</button>
+                    </div>
+                  </div>
+                  <div class="view-menu-group">
+                    <div class="view-menu-label">更多筛选</div>
+                    <div class="view-menu-chips" id="more-filters" role="group" aria-label="更多筛选">
+                      <button type="button" class="arc-tab" data-filter="auto" aria-pressed="false">自动触发</button>
+                      <button type="button" class="arc-tab" data-filter="slash-only" aria-pressed="false">仅 /命令</button>
+                      <button type="button" class="arc-tab" data-filter="untracked" aria-pressed="false">未关联仓库</button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -207,6 +227,24 @@
 
         <div class="canvas-body">
           <div class="canvas-inner canvas-body-inner">
+            <div id="onboarding-card" class="onboarding-card" hidden>
+              <div class="onboarding-head">
+                <strong>三步开始使用 Skill Master</strong>
+                <button type="button" class="icon-btn" id="onboarding-dismiss" aria-label="关闭新手引导" title="关闭">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+              </div>
+              <ol class="onboarding-steps">
+                <li><span class="onboarding-num">1</span><span>Skill Master 会自动扫描本机各 AI 工具的技能目录，无需手动配置。</span></li>
+                <li><span class="onboarding-num">2</span><span>点「检查更新」看看有没有新版，或到「健康体检」排查潜在问题。</span></li>
+                <li><span class="onboarding-num">3</span><span>用「＋ 添加技能」安装新技能，或点技能名把已有副本同步到其他工具。</span></li>
+              </ol>
+              <div class="onboarding-actions">
+                <button type="button" class="btn btn-secondary btn-sm" data-onboarding-go="updates">检查更新</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-onboarding-go="doctor">打开体检</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-onboarding-go="install">添加技能</button>
+              </div>
+            </div>
             <p class="view-lead" id="skills-lead">
               打开开关即启用，关闭即暂存（不删除文件，随时恢复）；点击技能名可查看详情或同步到其他工具。
             </p>
@@ -499,11 +537,7 @@
         <div class="drawer-block">
           <div class="block-label">这个技能是做什么的</div>
           <p id="drawer-desc" class="drawer-desc">-</p>
-        </div>
-
-        <div class="drawer-block" id="drawer-telemetry-block" hidden>
-          <div class="block-label">近 30 天调用统计（纯本地，零上传）</div>
-          <div id="drawer-telemetry" class="source-box"></div>
+          <p id="drawer-summary" class="drawer-summary" hidden></p>
         </div>
 
         <div class="drawer-block">
@@ -517,9 +551,9 @@
           <div id="drawer-source" class="source-box"></div>
         </div>
 
-        <div class="drawer-block" id="drawer-scripts-block" hidden>
-          <div class="block-label">可执行脚本清单（运行时继承宿主终端权限）</div>
-          <div id="drawer-scripts" class="confirm-items" style="margin-bottom:0"></div>
+        <div class="drawer-block" id="drawer-telemetry-block" hidden>
+          <div class="block-label">近 30 天调用统计（纯本地，零上传）</div>
+          <div id="drawer-telemetry" class="source-box"></div>
         </div>
 
         <div class="drawer-block" id="drawer-defects-block" hidden>
@@ -527,14 +561,21 @@
           <div id="drawer-defects"></div>
         </div>
 
-        <div class="drawer-block" id="drawer-snapshots-block" hidden>
-          <div class="block-label">历史快照与一键回滚</div>
-          <div id="drawer-snapshots"></div>
+        <div class="drawer-block" id="drawer-scripts-block" hidden>
+          <div class="block-label">可执行脚本清单（运行时继承宿主终端权限）</div>
+          <div id="drawer-scripts" class="confirm-items" style="margin-bottom:0"></div>
         </div>
 
         <div class="drawer-block" id="drawer-md-block">
-          <div class="block-label">技能说明书原文（SKILL.md 预览）</div>
-          <pre id="drawer-md" class="md-preview">加载中...</pre>
+          <details class="advanced-fold" id="drawer-md-fold">
+            <summary>技能说明书原文（SKILL.md 预览）</summary>
+            <pre id="drawer-md" class="md-preview">加载中...</pre>
+          </details>
+        </div>
+
+        <div class="drawer-block" id="drawer-snapshots-block" hidden>
+          <div class="block-label">历史快照与一键回滚</div>
+          <div id="drawer-snapshots"></div>
         </div>
       </div>
     </div>

@@ -719,6 +719,27 @@ function restoreFocusByKey(key) {
   }
 }
 
+const ONBOARDING_KEY = "sm-onboarding-dismissed-v1";
+function isOnboardingDismissed() {
+  try {
+    return localStorage.getItem(ONBOARDING_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function syncOnboardingCard() {
+  const card = $("#onboarding-card");
+  if (!card) return;
+  const hasSkills = (state.report?.skills?.length ?? 0) > 0;
+  const show =
+    !isOnboardingDismissed() &&
+    state.view === "skills" &&
+    state.filter !== "stashed" &&
+    hasSkills &&
+    !state.search.trim();
+  card.hidden = !show;
+}
+
 function renderAll() {
   if (!state.report) return;
   const focusKey = focusKeyForElement(document.activeElement);
@@ -960,6 +981,42 @@ function renderDetectedAgentSpaces() {
   }
 }
 
+const SKILLS_FILTER_LABELS = {
+  all: "全部",
+  active: "已启用",
+  stashed: "已暂存",
+  cold: "未用",
+  auto: "自动触发",
+  "slash-only": "仅 /命令",
+  untracked: "未关联仓库",
+};
+const PRIMARY_SKILLS_FILTERS = new Set(["all", "active", "stashed", "cold"]);
+
+function applySkillsFilterUI() {
+  const mainActive = PRIMARY_SKILLS_FILTERS.has(state.filter);
+  document.querySelectorAll("#status-filters .arc-tab").forEach((b) => {
+    const on = b.dataset.filter === state.filter;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  document.querySelectorAll("#more-filters .arc-tab").forEach((b) => {
+    const on = b.dataset.filter === state.filter;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  document.querySelectorAll("#group-mode-toggle .arc-tab").forEach((b) => {
+    const on = b.dataset.groupMode === state.groupMode;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  const badge = $("#view-menu-badge");
+  if (badge) {
+    badge.hidden = mainActive;
+    badge.textContent = mainActive ? "" : (SKILLS_FILTER_LABELS[state.filter] ?? "");
+  }
+  syncSlidingPill($("#status-filters"));
+}
+
 function renderHeaderMetaAndFilters() {
   if (!state.report) return;
   const scope = getSpaceScope();
@@ -989,7 +1046,7 @@ function renderHeaderMetaAndFilters() {
     stashTab.textContent = scope.stashedCount > 0 ? `已暂存 (${scope.stashedCount})` : "已暂存";
   }
 
-  const untrackedTab = document.querySelector('#status-filters .arc-tab[data-filter="untracked"]');
+  const untrackedTab = document.querySelector('#more-filters .arc-tab[data-filter="untracked"]');
   if (untrackedTab) {
     untrackedTab.hidden = scope.unboundCount === 0 && state.filter !== "untracked";
     untrackedTab.textContent = scope.unboundCount > 0 ? `未关联仓库 (${scope.unboundCount})` : "未关联仓库";
@@ -999,16 +1056,11 @@ function renderHeaderMetaAndFilters() {
   const coldTab = document.querySelector('#status-filters .arc-tab[data-filter="cold"]');
   if (coldTab) {
     coldTab.hidden = (!hasTelemetry || scope.coldActive.length === 0) && state.filter !== "cold";
-    coldTab.textContent = `30天未用 (${scope.coldActive.length})`;
+    coldTab.textContent = `未用 (${scope.coldActive.length})`;
   }
 
   // Expose selected state to assistive tech (visual .active alone is not enough)
-  document.querySelectorAll("#status-filters .arc-tab").forEach((b) => {
-    b.setAttribute("aria-pressed", String(b.dataset.filter === state.filter));
-  });
-  document.querySelectorAll("#group-mode-toggle .arc-tab").forEach((b) => {
-    b.setAttribute("aria-pressed", String(b.dataset.groupMode === state.groupMode));
-  });
+  applySkillsFilterUI();
   document.querySelectorAll("#doctor-category-filters .arc-tab").forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.docCat === state.doctorCategory));
   });
@@ -1300,33 +1352,16 @@ function updateBatchDock() {
   updateToastLift();
 }
 
-function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
+function renderSingleSkillRow(sk) {
   const selected = state.selected.has(sk.name);
   const inspecting = state.drawerSkill === sk.name;
   const isChecked = selected ? "checked" : "";
   const isOn =
     state.agent === "all" ? sk.activeAgents.length > 0 : sk.activeAgents.includes(state.agent);
 
-  const triggerBadge =
-    sk.visibility === "slash-only"
-      ? `<span class="pill trigger-manual" title="不会自动触发，需要输入 /${esc(sk.name)} 手动调用">仅 /命令<span class="sr-only">，不会自动触发，需要输入 /${esc(sk.name)} 手动调用</span></span>`
-      : "";
-
   const capBadge = sk.hasScripts
     ? `<span class="pill warn" title="包含 ${sk.scriptFiles.length} 个可执行脚本，运行时会使用当前工具的终端权限">含脚本·${sk.scriptFiles.length}<span class="sr-only">，包含可执行脚本，运行时会使用当前工具的终端权限</span></span>`
     : "";
-
-  const scopedAgent = state.agent;
-  const scopedHits = getScopedHits(sk, scopedAgent);
-  const scopedAgentLabel = scopedAgent !== "all" ? getAgentMeta(scopedAgent).label : "";
-  const usageStat =
-    typeof scopedHits === "number"
-      ? scopedHits > 0
-        ? scopedAgent === "all"
-          ? `<span class="row-stat" title="近 30 天实际触发 ${scopedHits} 次（${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）">30天 ${scopedHits}次<span class="sr-only">（近 30 天实际触发 ${scopedHits} 次，共 ${sk.sessions30d ?? 0} 个会话，最近：${sk.lastSeen ? sk.lastSeen.slice(0, 10) : "-"}）</span></span>`
-          : `<span class="row-stat" title="近 30 天在 ${esc(scopedAgentLabel)} 中触发 ${scopedHits} 次（全部工具共 ${sk.hits30d ?? scopedHits} 次）">30天 ${scopedHits}次<span class="sr-only">（近 30 天在 ${esc(scopedAgentLabel)} 中触发 ${scopedHits} 次，全部工具共 ${sk.hits30d ?? scopedHits} 次）</span></span>`
-        : `<span class="row-stat is-cold" title="${scopedAgent === "all" ? "近 30 天未使用" : `近 30 天在 ${esc(scopedAgentLabel)} 中未使用`}">30天 未用<span class="sr-only">（${scopedAgent === "all" ? "近 30 天未使用" : `近 30 天在 ${esc(scopedAgentLabel)} 中未使用`}）</span></span>`
-      : "";
 
   const upd = getUpdateFor(sk.name);
   const updBadge =
@@ -1343,31 +1378,8 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
       ? `<span class="pill ${scopedDefects.some((d) => d.severity === "HIGH") ? "danger" : "warn"}">体检·${scopedDefects.length}</span>`
       : "";
 
-  const repoText = hideRepo
-    ? ""
-    : sk.source.repo
-      ? `<span class="row-repo">${esc(sk.source.repo)}</span>`
-      : needsBinding(sk)
-        ? `<button type="button" class="btn-link" data-discover-one="${esc(sk.name)}">查找仓库</button>`
-        : `<span class="row-repo">${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</span>`;
-
-  const agentDots = [
-    ...sk.activeAgents.map((a) => {
-      const info = getAgentMeta(a);
-      return `<span class="mini-agent"><i style="background:${esc(info.color)}"></i>${esc(info.label)}</span>`;
-    }),
-    ...sk.stashedAgents.map((a) => {
-      const info = getAgentMeta(a);
-      return `<span class="mini-agent off" title="已暂存，不参与触发"><i style="background:${esc(info.color)}"></i>${esc(info.label)}<span class="sr-only">（已暂存，不参与触发）</span></span>`;
-    }),
-  ].join("");
-
   const switchScopeLabel = state.agent === "all" ? "全部工具" : getAgentMeta(state.agent).label;
   const switchMultiCopy = state.agent === "all" && sk.activeAgents.length + sk.stashedAgents.length > 1;
-  const actionControls = `
-      ${switchMultiCopy ? `<span class="row-status-tag">全部工具</span>` : !isOn ? `<span class="row-status-tag">已暂存</span>` : ""}
-      <button type="button" class="arc-switch" role="switch" aria-checked="${isOn}" aria-label="在${esc(switchScopeLabel)}中启用 ${esc(sk.name)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}" title="${isOn ? `点击暂存（不删文件，随时恢复）${switchMultiCopy ? "，作用于全部工具副本" : ""}` : "点击恢复启用"}"></button>
-    `;
 
   return `
     <div class="arc-row ${isOn ? "" : "is-paused"} ${selected ? "is-selected" : ""} ${inspecting ? "is-inspecting" : ""}" data-open-drawer="${esc(sk.name)}">
@@ -1375,18 +1387,15 @@ function renderSingleSkillRow(sk, { hideRepo = false } = {}) {
       <div class="row-main">
         <div class="row-top">
           <button type="button" class="row-name" data-open-drawer="${esc(sk.name)}" aria-haspopup="dialog" aria-label="查看技能 ${esc(sk.name)} 详情">${esc(sk.name)}</button>
-          ${repoText}
-          ${triggerBadge}
-          ${usageStat}
-          ${capBadge}
           ${updBadge}
           ${defectBadge}
+          ${capBadge}
         </div>
         <div class="row-desc" title="${esc(sk.description || "")}">${esc(sk.description || "暂无简介，点击查看技能详情")}</div>
       </div>
-      <div class="agent-dots-row">${agentDots}</div>
       <div class="skill-actions">
-        ${actionControls}
+        ${!isOn ? `<span class="row-status-tag">已暂存</span>` : ""}
+        <button type="button" class="arc-switch" role="switch" aria-checked="${isOn}" aria-label="在${esc(switchScopeLabel)}中启用 ${esc(sk.name)}" data-toggle-skill="${esc(sk.name)}" data-currently-on="${isOn}" title="${isOn ? `点击暂存（不删文件，随时恢复）${switchMultiCopy ? "，作用于全部工具副本" : ""}` : "点击恢复启用"}"></button>
       </div>
     </div>
   `;
@@ -1421,6 +1430,7 @@ function renderSkillsList() {
   syncSelectionToVisible(rows);
   const container = $("#skills-list");
   container.removeAttribute("aria-busy");
+  syncOnboardingCard();
   const isStashedFilter = state.filter === "stashed";
   const isEmptyAgentSpace = scope.isScoped && scope.totalCount === 0;
 
@@ -1546,7 +1556,7 @@ function renderSkillsList() {
           </div>
           <div class="suite-collapse" id="${esc(panelId)}" aria-hidden="${!expanded}" ${expanded ? "" : "inert"}>
             <div class="suite-body">
-              ${items.map((sk) => renderSingleSkillRow(sk, { hideRepo: true })).join("")}
+              ${items.map((sk) => renderSingleSkillRow(sk)).join("")}
             </div>
           </div>
         </div>
@@ -2406,6 +2416,8 @@ async function openDrawer(skillName) {
   $("#drawer-name").textContent = skillName;
   $("#drawer-badges").innerHTML = "";
   $("#drawer-desc").textContent = "正在加载技能信息...";
+  $("#drawer-summary").hidden = true;
+  $("#drawer-summary").textContent = "";
   $("#drawer-agents").innerHTML = "";
   $("#drawer-sync-btn").hidden = true;
   $("#drawer-source").innerHTML = "";
@@ -2414,6 +2426,8 @@ async function openDrawer(skillName) {
   $("#drawer-defects-block").hidden = true;
   $("#drawer-snapshots-block").hidden = true;
   $("#drawer-md-block").hidden = false;
+  const mdFold = $("#drawer-md-fold");
+  if (mdFold) mdFold.open = false;
   $("#drawer-md").textContent = "正在读取技能说明...";
 
   const existsGlobally = state.report?.skills?.some((s) => s.name === skillName);
@@ -2442,6 +2456,16 @@ async function openDrawer(skillName) {
       <span class="pill">${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</span>
     `;
     $("#drawer-desc").textContent = sk.description || "该技能未填写简介，可阅读下方原文了解用途。";
+    const activeAgentCount = sk.instances.filter((i) => i.status === "active").length;
+    const summaryParts = [
+      activeAgentCount > 0 ? `已在 ${activeAgentCount} 个 AI 工具中启用` : "当前未启用（已暂存）",
+      sk.hasScripts ? `含 ${sk.scriptFiles.length} 个脚本` : "纯文档指南",
+      sk.defects?.length ? `${sk.defects.length} 项体检提示` : null,
+      sk.source?.repo ? `关联 ${sk.source.repo}` : "未关联仓库",
+    ].filter(Boolean);
+    const summaryEl = $("#drawer-summary");
+    summaryEl.textContent = summaryParts.join(" · ");
+    summaryEl.hidden = false;
 
     const telBlock = $("#drawer-telemetry-block");
     const drawerScopeAgent = state.view === "skills" ? state.agent : "all";
@@ -2586,6 +2610,7 @@ async function openDrawer(skillName) {
     if (state.drawerSkill !== skillName) return;
     $("#drawer-badges").innerHTML = `<span class="pill warn">无法读取详情</span>`;
     $("#drawer-desc").textContent = `暂时无法加载「${skillName}」的详情：${err.message}`;
+    $("#drawer-summary").hidden = true;
     $("#drawer-agents").innerHTML = `<div class="list-meta">请刷新后重试</div>`;
     $("#drawer-source").innerHTML = `<div><strong>未知</strong></div>`;
     $("#drawer-md-block").hidden = true;
@@ -3215,10 +3240,7 @@ function switchView(viewName, opts = {}) {
   if (viewName === "stashed") {
     state.filter = "stashed";
     viewName = "skills";
-    document.querySelectorAll("#status-filters .arc-tab").forEach((b) => {
-      b.classList.toggle("active", b.dataset.filter === "stashed");
-      b.setAttribute("aria-pressed", String(b.dataset.filter === "stashed"));
-    });
+    applySkillsFilterUI();
   }
   const prevView = state.view;
   state.view = viewName;
@@ -4346,9 +4368,7 @@ function selectAgentSpace(agent, targetView = "skills") {
     updateBatchDock();
     if (state.filter === "stashed" || state.filter === "cold" || state.filter === "untracked") {
       state.filter = "all";
-      document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
-        b.classList.toggle("active", b.dataset.filter === "all")
-      );
+      applySkillsFilterUI();
     }
   }
   state.agent = agent;
@@ -4405,18 +4425,14 @@ $("#theme-dots")?.addEventListener("keydown", (e) => {
 
 $("#meta-goto-active").addEventListener("click", () => {
   state.filter = "active";
-  document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
-    b.classList.toggle("active", b.dataset.filter === "active")
-  );
+  applySkillsFilterUI();
   switchView("skills");
 });
 $("#meta-goto-stashed").addEventListener("click", () => {
   const scope = getSpaceScope();
   if (scope.isScoped && scope.stashedCount > 0) {
     state.filter = "stashed";
-    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
-      b.classList.toggle("active", b.dataset.filter === "stashed")
-    );
+    applySkillsFilterUI();
     renderHeaderMetaAndFilters();
     renderSkillsList();
   } else {
@@ -4427,6 +4443,25 @@ $("#meta-goto-updates").addEventListener("click", () => switchView("updates"));
 $("#meta-goto-doctor").addEventListener("click", () => switchView("doctor"));
 
 $("#open-cmd").addEventListener("click", openCmdPalette);
+$("#onboarding-dismiss")?.addEventListener("click", () => {
+  try {
+    localStorage.setItem(ONBOARDING_KEY, "1");
+  } catch {}
+  syncOnboardingCard();
+});
+$("#onboarding-card")?.addEventListener("click", (e) => {
+  const go = e.target.closest("[data-onboarding-go]");
+  if (!go) return;
+  const target = go.dataset.onboardingGo;
+  if (target === "updates") {
+    switchView("updates");
+    runCheckUpdates(false);
+  } else if (target === "doctor") {
+    switchView("doctor");
+  } else if (target === "install") {
+    switchView("install");
+  }
+});
 $("#open-glossary")?.addEventListener("click", () => {
   const dlg = $("#glossary-dialog");
   if (dlg && !dlg.open) dlg.showModal();
@@ -4509,14 +4544,42 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+function closeViewMenu() {
+  const panel = $("#view-menu-panel");
+  const btn = $("#view-menu-btn");
+  if (panel) panel.hidden = true;
+  btn?.setAttribute("aria-expanded", "false");
+}
+
 $("#status-filters").addEventListener("click", (e) => {
   const btn = e.target.closest(".arc-tab");
   if (!btn) return;
-  document.querySelectorAll("#status-filters .arc-tab").forEach((b) => b.classList.remove("active"));
-  btn.classList.add("active");
-  syncSlidingPill($("#status-filters"));
   state.filter = btn.dataset.filter;
+  applySkillsFilterUI();
   renderSkillsList();
+});
+
+$("#more-filters").addEventListener("click", (e) => {
+  const btn = e.target.closest(".arc-tab");
+  if (!btn) return;
+  state.filter = btn.dataset.filter;
+  applySkillsFilterUI();
+  closeViewMenu();
+  renderSkillsList();
+});
+
+$("#view-menu-btn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  const panel = $("#view-menu-panel");
+  if (!panel) return;
+  const open = panel.hidden;
+  panel.hidden = !open;
+  $("#view-menu-btn").setAttribute("aria-expanded", String(open));
+});
+$("#view-menu-panel").addEventListener("click", (e) => e.stopPropagation());
+document.addEventListener("click", () => closeViewMenu());
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeViewMenu();
 });
 
 $("#doctor-category-filters").addEventListener("click", (e) => {
@@ -4567,10 +4630,8 @@ setUpdatesSegment(state.updatesSegment, { skipHash: true });
 $("#group-mode-toggle").addEventListener("click", (e) => {
   const btn = e.target.closest(".arc-tab");
   if (!btn) return;
-  document.querySelectorAll("#group-mode-toggle .arc-tab").forEach((b) => b.classList.remove("active"));
-  btn.classList.add("active");
-  syncSlidingPill($("#group-mode-toggle"));
   state.groupMode = btn.dataset.groupMode;
+  applySkillsFilterUI();
   renderSkillsList();
 });
 $("#check-all").addEventListener("change", (e) => {
@@ -4995,9 +5056,7 @@ document.addEventListener("click", (e) => {
     state.search = "";
     $("#search-input").value = "";
     state.filter = "all";
-    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
-      b.classList.toggle("active", b.dataset.filter === "all")
-    );
+    applySkillsFilterUI();
     if (state.agent !== "all") selectAgentSpace("all", "skills");
     else renderSkillsList();
     return;
@@ -5030,18 +5089,13 @@ document.addEventListener("click", (e) => {
     const key = jumpSuite.dataset.jumpSuite;
     state.expandedSuites.add(key);
     state.filter = "all";
-    document.querySelectorAll("#status-filters .arc-tab").forEach((b) =>
-      b.classList.toggle("active", b.dataset.filter === "all")
-    );
     state.search = "";
     $("#search-input").value = "";
     // Ensure suite grouping mode is active so suite header renders and scrolls into view
     if (state.groupMode !== "suite") {
       state.groupMode = "suite";
-      document.querySelectorAll("#group-mode-toggle .arc-tab").forEach((b) =>
-        b.classList.toggle("active", b.dataset.groupMode === "suite")
-      );
     }
+    applySkillsFilterUI();
     // Auto-switch to "all" space if current Agent space has fewer than 2 skills in this suite (and clear stale batch selection)
     if (state.agent !== "all") {
       const countInSpace = state.report.skills.filter(
