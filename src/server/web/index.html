@@ -369,21 +369,35 @@
               有正式 Release 默认对齐最新正式版，否则追踪 main 分支；升级前支持文件变更与风险预览，并自动保存回滚快照。
             </p>
 
-            <div id="updates-loading" class="skeleton-cards" role="status" aria-live="polite" hidden>
-              <span class="sr-only">正在检查远端版本，请稍候...</span>
-              <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:210px"></span><span class="sk sk-desc" style="width:62%"></span></div><span class="sk sk-btn"></span></div>
-              <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:170px"></span><span class="sk sk-desc" style="width:52%"></span></div><span class="sk sk-btn"></span></div>
-              <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:240px"></span><span class="sk sk-desc" style="width:70%"></span></div><span class="sk sk-btn"></span></div>
+            <div class="updates-segment-bar">
+              <div class="arc-tabs" id="updates-segment-tabs" role="tablist" aria-label="升级与回滚分段">
+                <button type="button" class="arc-tab active" role="tab" id="tab-updates" aria-selected="true" aria-controls="updates-panel" data-updates-segment="updates">待升级 <span class="segment-count" id="updates-segment-count"></span></button>
+                <button type="button" class="arc-tab" role="tab" id="tab-snapshots" aria-selected="false" aria-controls="snapshots-panel" data-updates-segment="snapshots" tabindex="-1">回滚快照 <span class="segment-count" id="snapshots-segment-count"></span></button>
+              </div>
+              <div class="list-meta updates-checked-meta" id="updates-checked-meta" role="status" aria-live="polite" hidden></div>
             </div>
 
-            <div id="updates-list" class="update-cards"></div>
-
-            <div id="snapshots-section" class="snapshots-section">
-              <div class="section-bar">
-                <h2 class="group-heading" style="margin:0;padding:0">回滚快照历史</h2>
-                <span class="list-meta" id="snapshots-meta">共 0 条快照</span>
+            <div id="updates-panel" role="tabpanel" aria-labelledby="tab-updates">
+              <div id="updates-loading" class="skeleton-cards" role="status" aria-live="polite" hidden>
+                <span class="sr-only">正在检查远端版本，请稍候...</span>
+                <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:210px"></span><span class="sk sk-desc" style="width:62%"></span></div><span class="sk sk-btn"></span></div>
+                <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:170px"></span><span class="sk sk-desc" style="width:52%"></span></div><span class="sk sk-btn"></span></div>
+                <div class="skeleton-card"><div class="sk-col"><span class="sk sk-title" style="width:240px"></span><span class="sk sk-desc" style="width:70%"></span></div><span class="sk sk-btn"></span></div>
               </div>
-              <div id="snapshots-list" class="doctor-cards"></div>
+
+              <div id="updates-list" class="update-cards"></div>
+            </div>
+
+            <div id="snapshots-panel" role="tabpanel" aria-labelledby="tab-snapshots" hidden>
+              <div id="snapshots-section" class="snapshots-section">
+                <div class="section-bar">
+                  <h2 class="group-heading sr-only">回滚快照历史</h2>
+                  <span class="list-meta" id="snapshots-meta">共 0 条快照</span>
+                </div>
+                <div class="snapshots-panel-scroll">
+                  <div id="snapshots-list" class="doctor-cards"></div>
+                </div>
+              </div>
             </div>
           </div>
         </div>

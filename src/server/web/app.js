@@ -101,6 +101,7 @@ const state = {
   groupMode: "suite",
   expandedSuites: new Set(),
   expandedUpdateSuites: new Set(),
+  updatesSegment: "updates",
   selectedDay: undefined, // undefined = auto-show latest active day; "" = user collapsed; "YYYY-MM-DD" = pinned day
   search: "",
   selected: new Set(),
@@ -765,7 +766,7 @@ function updateCanvasActions() {
   fixAllBtn.hidden = !(v === "doctor" && fixableDefects.length > 0);
   fixAllBtn.textContent = `一键修复全部 (${fixableDefects.length})`;
 
-  updAllBtn.hidden = !(v === "updates" && availCount > 0);
+  updAllBtn.hidden = !(v === "updates" && state.updatesSegment !== "snapshots" && availCount > 0);
   updAllBtn.textContent = `全部升级 (${availCount})`;
 
   chkBtn.hidden = !(v === "updates" || (v === "skills" && !isEmptyAgentSpace));
@@ -1647,6 +1648,15 @@ function formatSnapTime(iso) {
   return String(iso).replace("T", " ").slice(0, 19);
 }
 
+function releaseNotesHtml(text) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed) return "";
+  if (trimmed.length <= 120) {
+    return `<div class="release-notes"><div class="release-excerpt is-expanded">${esc(trimmed)}</div></div>`;
+  }
+  return `<div class="release-notes"><div class="release-excerpt">${esc(trimmed)}</div><button type="button" class="btn-link release-notes-toggle" data-toggle-release-notes aria-expanded="false">展开更新说明</button></div>`;
+}
+
 function renderSingleUpdateCard(u) {
   const meta = UPDATE_LABELS[u.status] ?? { label: u.status, cls: "pill" };
   const srcText = u.source.repo
@@ -1697,7 +1707,7 @@ function renderSingleUpdateCard(u) {
 
   const notesHtml =
     u.status === "update-available" && (u.releaseNotes || u.remoteCommitMessage)
-      ? `<div class="release-excerpt">${esc(u.releaseNotes || u.remoteCommitMessage)}</div>`
+      ? releaseNotesHtml(u.releaseNotes || u.remoteCommitMessage)
       : "";
 
   let actionBtn = "";
@@ -1749,11 +1759,33 @@ function renderSingleUpdateCard(u) {
   `;
 }
 
+function setUpdatesSegment(segment) {
+  state.updatesSegment = segment === "snapshots" ? "snapshots" : "updates";
+  document.querySelectorAll("#updates-segment-tabs .arc-tab").forEach((tab) => {
+    const active = tab.dataset.updatesSegment === state.updatesSegment;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+  });
+  const updatesPanel = $("#updates-panel");
+  const snapshotsPanel = $("#snapshots-panel");
+  if (updatesPanel) updatesPanel.hidden = state.updatesSegment !== "updates";
+  if (snapshotsPanel) snapshotsPanel.hidden = state.updatesSegment !== "snapshots";
+  updateCanvasActions();
+  syncSlidingPill($("#updates-segment-tabs"));
+  if (state.updatesSegment === "snapshots") renderSnapshotsSection();
+}
+
 function renderUpdatesView() {
   if (!state.report) return;
   const listEl = $("#updates-list");
   const loadEl = $("#updates-loading");
   updateCanvasActions();
+  const segCountEl = $("#updates-segment-count");
+  if (segCountEl) {
+    const avail = state.updates.filter((u) => u.status === "update-available").length;
+    segCountEl.textContent = avail > 0 ? `(${avail})` : "";
+  }
   if ($("#view-updates")?.hidden) return;
 
   if (state.checkingUpdates && state.updates.length === 0) {
@@ -1885,7 +1917,7 @@ function renderUpdatesView() {
               ${availItems.length > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-update-suite="1" data-suite-repo="${esc(repo)}" data-suite-ver="${esc(rep.remoteVersion ?? "最新版")}">升级整套 (${availItems.length})</button>` : ""}
             </div>
           </div>
-          ${notes ? `<div class="suite-notes-wrap"><div class="release-excerpt">${esc(notes)}</div></div>` : ""}
+          ${notes ? `<div class="suite-notes-wrap">${releaseNotesHtml(notes)}</div>` : ""}
           <div class="suite-collapse" id="${esc(panelId)}" aria-hidden="${!expanded}" ${expanded ? "" : "inert"}>
             <div class="suite-body">${membersHtml}</div>
           </div>
@@ -1903,6 +1935,8 @@ function renderSnapshotsSection() {
   if (!listEl || !metaEl) return;
   const snaps = state.snapshots || [];
   metaEl.textContent = `共 ${snaps.length} 条快照（存于 ~/.skill-master/snapshots/）`;
+  const segSnapCount = $("#snapshots-segment-count");
+  if (segSnapCount) segSnapCount.textContent = snaps.length > 0 ? `(${snaps.length})` : "";
   if (snaps.length === 0) {
     listEl.innerHTML = `<div class="empty-state">暂无回滚快照。执行任意一次升级时，系统会自动在此保存旧版完整备份。</div>`;
     return;
@@ -4034,6 +4068,27 @@ $("#sort-select").addEventListener("change", (e) => {
   state.sort = e.target.value;
   renderSkillsList();
 });
+$("#updates-segment-tabs")?.addEventListener("click", (e) => {
+  const tab = e.target.closest("[data-updates-segment]");
+  if (!tab) return;
+  setUpdatesSegment(tab.dataset.updatesSegment);
+});
+$("#updates-segment-tabs")?.addEventListener("keydown", (e) => {
+  const tabs = Array.from(document.querySelectorAll("#updates-segment-tabs .arc-tab"));
+  const idx = tabs.findIndex((t) => t === document.activeElement);
+  if (idx < 0) return;
+  let nextIdx = null;
+  if (e.key === "ArrowRight" || e.key === "ArrowDown") nextIdx = (idx + 1) % tabs.length;
+  else if (e.key === "ArrowLeft" || e.key === "ArrowUp") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+  else if (e.key === "Home") nextIdx = 0;
+  else if (e.key === "End") nextIdx = tabs.length - 1;
+  if (nextIdx === null) return;
+  e.preventDefault();
+  const target = tabs[nextIdx];
+  setUpdatesSegment(target.dataset.updatesSegment);
+  target.focus();
+});
+
 $("#group-mode-toggle").addEventListener("click", (e) => {
   const btn = e.target.closest(".arc-tab");
   if (!btn) return;
@@ -4753,6 +4808,18 @@ document.addEventListener("click", (e) => {
       }
     } else {
       renderUpdatesView();
+    }
+    return;
+  }
+
+  const notesToggle = e.target.closest("[data-toggle-release-notes]");
+  if (notesToggle) {
+    e.stopPropagation();
+    const excerpt = notesToggle.closest(".release-notes")?.querySelector(".release-excerpt");
+    if (excerpt) {
+      const expanded = excerpt.classList.toggle("is-expanded");
+      notesToggle.setAttribute("aria-expanded", String(expanded));
+      notesToggle.textContent = expanded ? "收起更新说明" : "展开更新说明";
     }
     return;
   }
