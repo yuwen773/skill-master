@@ -27,6 +27,7 @@ import {
 import { stashSkill, unstashSkill } from "../core/stash.js";
 import { readCachedTelemetry, refreshLocalTelemetry } from "../core/telemetry.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
+import { describeError, getLogFilePath, initLogger, logError, logInfo, logWarn } from "../core/logger.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(__dirname, "web");
@@ -161,12 +162,14 @@ export async function startWebServer(
   paths: RuntimePaths,
   port = 4789
 ): Promise<{ server: http.Server; url: string }> {
+  initLogger(paths);
   let actualPort = port;
   const server = http.createServer(async (req, res) => {
+    const method = req.method ?? "GET";
+    let pathname = "/";
     try {
       const reqUrl = new URL(req.url ?? "/", `http://127.0.0.1:${actualPort}`);
-      const pathname = reqUrl.pathname;
-      const method = req.method ?? "GET";
+      pathname = reqUrl.pathname;
 
       if (method === "POST" && pathname.startsWith("/api/")) {
         validatePostRequest(req, actualPort);
@@ -460,7 +463,13 @@ export async function startWebServer(
           sendJson(res, 404, { ok: false, error: `找不到技能：${name}` });
           return;
         }
-        const preview = await previewSkillUpdate(sk);
+        let preview;
+        try {
+          preview = await previewSkillUpdate(sk);
+        } catch (err) {
+          logError("diff-preview", `update-preview failed for ${name}`, describeError(err));
+          throw err;
+        }
         sendJson(res, 200, { ok: true, preview });
         return;
       }
@@ -683,8 +692,20 @@ export async function startWebServer(
             continue;
           }
           try {
-            results.push(await applySkillUpdate(sk, paths, { force, riskAcknowledged }));
+            const applyRes = await applySkillUpdate(sk, paths, { force, riskAcknowledged });
+            results.push(applyRes);
+            if (applyRes.updated) {
+              logInfo("update", `updated ${name}`, {
+                filesWritten: applyRes.filesWritten,
+                filesDeleted: applyRes.filesDeleted ?? 0,
+                copies: applyRes.copiesUpdated,
+                remoteVersion: applyRes.remoteVersion,
+              });
+            } else {
+              logWarn("update", `not updated ${name}`, { message: applyRes.message, blockedByRisk: applyRes.blockedByRisk ?? false });
+            }
           } catch (err) {
+            logError("update", `apply failed for ${name}`, describeError(err));
             results.push({
               skill: name,
               updated: false,
@@ -742,12 +763,18 @@ export async function startWebServer(
       res.end(fs.readFileSync(safePath));
     } catch (err) {
       if (err instanceof HttpError) {
+        if (err.status >= 400) {
+          logWarn("api", `${method} ${pathname} -> ${err.status}`, { error: err.message });
+        }
         sendJson(res, err.status, { ok: false, error: err.message });
         return;
       }
+      logError("api", `${method} ${pathname} failed`, describeError(err));
+      console.error(`[skill-master] ${method} ${pathname} failed:`, err instanceof Error ? err.message : String(err));
       sendJson(res, 500, {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
+        logPath: getLogFilePath(),
       });
     }
   });

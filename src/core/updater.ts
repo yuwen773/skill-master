@@ -10,6 +10,7 @@ import { encodeGithubPath, pruneEmptySubdirs, resolveContainedRemotePath } from 
 import { SKILL_MASTER_VERSION } from "../version.js";
 import { writeFileAtomicSync } from "./atomic-write.js";
 import { fetchWithRetry, isTimeoutError } from "./fetch-with-retry.js";
+import { logError, logInfo, logWarn } from "./logger.js";
 
 interface GitHubTreeItem {
   path: string;
@@ -510,6 +511,7 @@ export async function applySkillUpdate(
   paths: RuntimePaths,
   options?: { force?: boolean; dryRun?: boolean; riskAcknowledged?: boolean }
 ): Promise<ApplyUpdateResult> {
+  const startedAt = Date.now();
   const realPaths = Array.from(
     new Set(skill.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p)))
   );
@@ -664,6 +666,7 @@ export async function applySkillUpdate(
           res = await fetchWithRetry(rawUrl, { headers }, { timeoutMs: 15000 });
         } catch (err) {
           if (isTimeoutError(err)) {
+            logError("updater", `download timeout for ${skill.name}`, { repo: skill.source.repo, file: blob.path });
             throw new Error(`下载超时（已自动重试）: ${blob.path}，请检查网络后重试`);
           }
           throw err;
@@ -697,6 +700,12 @@ export async function applySkillUpdate(
     const newScriptsCount = files.filter((f) => f.status === "added" && f.isScript).length;
     if ((riskHigh > 0 || newScriptRisk) && !options?.riskAcknowledged) {
       const topRisk = risks[0];
+      logWarn("updater", `risk gate blocked ${skill.name}`, {
+        riskHigh,
+        newScriptsCount,
+        topRisk: topRisk ? { severity: topRisk.severity, category: topRisk.category, file: topRisk.file, line: topRisk.line, summary: topRisk.summary } : undefined,
+        repo: skill.source.repo,
+      });
       return {
         skill: skill.name,
         updated: false,
@@ -803,6 +812,14 @@ export async function applySkillUpdate(
   }
 
   const label = tree.versionTag ?? tree.commitSha.slice(0, 7);
+  logInfo("updater", `updated ${skill.name}`, {
+    repo: skill.source.repo,
+    version: tree.versionTag,
+    filesWritten: downloaded.length,
+    filesDeleted: totalDeleted,
+    copies: realPaths.length,
+    durationMs: Date.now() - startedAt,
+  });
   return {
     skill: skill.name,
     updated: true,

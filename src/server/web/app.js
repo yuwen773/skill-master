@@ -2635,15 +2635,23 @@ async function runApplyUpdates(names, force = false, opts = {}) {
     if (failed.length === 0 && missing.length === 0) {
       showToast(`升级完成：成功 ${okCount} / ${names.length} 个（旧版已存入回滚快照）`);
     } else {
-      const detail = [
+      const detailLines = [
         ...failed.map((r) => `${r.skill}：${r.message}`),
         ...missing.map((n) => `${n}：找不到该技能`),
-      ].join("；");
-      showToast(`升级部分完成：成功 ${okCount} / ${names.length} 个。未成功：${detail}`, null);
+      ].join("\n");
+      showToast(`升级部分完成：成功 ${okCount} / ${names.length} 个，详情见弹窗`);
+      await confirmAction({
+        title: `升级未完全成功（成功 ${okCount} / ${names.length}）`,
+        desc: "以下技能未升级，可复制明细与日志按时间段一起反馈定位：",
+        changelog: detailLines,
+        note: data.logPath ? `本地日志文件：${data.logPath}` : "日志记录在服务端 ~/.skill-master/logs/skill-master.log",
+        okText: "知道了",
+      });
     }
     await runCheckUpdates(true);
   } catch (err) {
-    showToast(`升级失败：${err.message}`);
+    const logHint = err?.data?.logPath ? `（日志：${err.data.logPath}）` : "";
+    showToast(`升级失败：${err.message}${logHint}`, null);
   } finally {
     state.applyingUpdates = false;
   }

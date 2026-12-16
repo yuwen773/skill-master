@@ -23,6 +23,7 @@ import { scanWorkspace } from "../core/scanner.js";
 import { listSnapshots, planRollback, rollbackSkillSnapshot } from "../core/snapshots.js";
 import { bindUserSource, getUserBinding, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
 import { fixSafeLintDefectWithSnapshot } from "../core/doctor.js";
+import { describeError, getLogFilePath, initLogger, logError, logWarn } from "../core/logger.js";
 import { stashSkill, unstashSkill } from "../core/stash.js";
 import { refreshLocalTelemetry } from "../core/telemetry.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
@@ -253,6 +254,7 @@ async function main(): Promise<void> {
     return;
   }
   const paths = getRuntimePaths(typeof flags.home === "string" ? flags.home : undefined);
+  initLogger(paths);
   const asJson = Boolean(flags.json);
   const dryRun = Boolean(flags["dry-run"]);
 
@@ -374,6 +376,7 @@ async function main(): Promise<void> {
       console.log(
         `Sources: ${s.trackedSources} tracked, ${s.untrackedSources} untracked`
       );
+      console.log(`Logs: ${getLogFilePath() ?? "(disabled)"}`);
       console.log(
         `Defects: HIGH=${s.defectsHigh}, MEDIUM=${s.defectsMedium}, LOW=${s.defectsLow}`
       );
@@ -1169,6 +1172,7 @@ async function main(): Promise<void> {
         const sk = report.skills.find((s) => s.name === name);
         if (!sk) {
           updateMissing.push(name);
+          logWarn("cli:update", `skill not found: ${name}`, {});
           if (!asJson) console.error(`[MISSING] Skill not found: ${name}`);
           continue;
         }
@@ -1176,7 +1180,11 @@ async function main(): Promise<void> {
           const res = await applySkillUpdate(sk, paths, { force, dryRun: effectiveDryRun, riskAcknowledged });
           updateResults.push(res);
           if (res.blockedByRisk) {
+            logWarn("cli:update", `blocked ${res.skill}`, { message: res.message });
             if (!asJson) console.error(`[BLOCKED] ${res.skill}: ${res.message}`);
+          } else if (!res.updated && !effectiveDryRun) {
+            logWarn("cli:update", `not updated ${res.skill}`, { message: res.message });
+            if (!asJson) console.log(`[${res.updated ? "UPDATED" : "INFO"}] ${res.skill}: ${res.message}`);
           } else if (!asJson) {
             console.log(`[${res.updated ? "UPDATED" : "INFO"}] ${res.skill}: ${res.message}`);
             if (res.snapshotPaths.length > 0) console.log(`         snapshot(s): ${res.snapshotPaths.join(", ")}`);
@@ -1199,6 +1207,7 @@ async function main(): Promise<void> {
         updateResults.some((r) => r.blockedByRisk || (!r.updated && !effectiveDryRun && !r.message.startsWith("[DRY-RUN]")))
       ) {
         process.exitCode = 1;
+        if (!asJson) console.error(`Details logged to: ${getLogFilePath()}`);
       }
       return;
     }
@@ -1246,6 +1255,7 @@ const isDirectRun =
 if (isDirectRun) {
   main().catch((err) => {
     const msg = err instanceof Error ? err.message : String(err);
+    logError("cli", "command failed", describeError(err));
     console.error("Error:", msg);
     // Usage/argument errors exit 2; operational failures exit 1.
     process.exitCode = /未知参数|缺少值|布尔开关|未知 Agent ID|--agent|不能为空|Invalid --/.test(msg) ? 2 : 1;
