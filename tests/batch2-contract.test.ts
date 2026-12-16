@@ -179,4 +179,25 @@ describe("API envelope, security headers & gates (batch2)", () => {
     expect(plan.status).toBe(400);
     expect(plan.json.plan.found).toBe(false);
   });
+
+  it("web shell uses external same-origin scripts only (compatible with script-src 'self')", async () => {
+    const home = makeTempHome();
+    const paths = getRuntimePaths(home);
+    const { server, url } = await startWebServer(paths, 0);
+    servers.push(server);
+
+    const page = await req(`${url}/`, "GET");
+    expect(page.status).toBe(200);
+    const html = String(page.json);
+    const scriptTags = [...html.matchAll(/<script\b[^>]*>/gi)].map((m) => m[0]);
+    expect(scriptTags.length).toBeGreaterThan(0);
+    for (const tag of scriptTags) {
+      expect(tag).toMatch(/\bsrc="\/[^"]+"/);
+    }
+
+    const init = await req(`${url}/theme-init.js`, "GET");
+    expect(init.status).toBe(200);
+    expect(String(init.headers["content-type"] ?? "")).toContain("javascript");
+    expect(String(init.json)).toContain("sm.arc.theme.v2");
+  });
 });

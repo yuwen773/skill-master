@@ -26,6 +26,7 @@ import {
   unbindUserSource,
 } from "../core/sources.js";
 import { stashSkill, unstashSkill } from "../core/stash.js";
+import { syncSkillCopy } from "../core/sync-copy.js";
 import { readCachedTelemetry, refreshLocalTelemetry } from "../core/telemetry.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
 import {
@@ -238,6 +239,59 @@ export async function startWebServer(
         const results = names.flatMap((n) => unstashSkill(paths, n, agents, false));
         invalidateUpdateCache(paths, names);
         sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
+        return;
+      }
+
+      if (pathname === "/api/sync-copy" && method === "GET") {
+        const name = reqUrl.searchParams.get("name")?.trim() ?? "";
+        if (!name) {
+          sendJson(res, 400, { ok: false, error: "缺少技能名 name" });
+          return;
+        }
+        const plan = syncSkillCopy(paths, name, { to: [], dryRun: true });
+        if (plan.error) {
+          sendJson(res, 400, { ok: false, error: plan.error, plan });
+          return;
+        }
+        sendJson(res, 200, { ok: true, plan });
+        return;
+      }
+
+      if (pathname === "/api/sync-copy" && method === "POST") {
+        const body = await readJsonBody(req);
+        const name = String(body.name ?? "").trim();
+        if (!name) {
+          sendJson(res, 400, { ok: false, error: "缺少技能名 name" });
+          return;
+        }
+        const rawTo = Array.isArray(body.to)
+          ? body.to
+          : typeof body.to === "string"
+            ? body.to.split(",")
+            : [];
+        const to = Array.from(
+          new Set(rawTo.map((x) => String(x).trim().toLowerCase()).filter(Boolean))
+        );
+        if (to.length === 0) {
+          sendJson(res, 400, { ok: false, error: "请选择至少一个目标 AI 工具（to）" });
+          return;
+        }
+        const fromRaw = typeof body.from === "string" ? body.from.trim().toLowerCase() : "";
+        const plan = syncSkillCopy(paths, name, {
+          from: fromRaw || undefined,
+          to,
+          dryRun: Boolean(body.dryRun),
+        });
+        if (plan.error) {
+          sendJson(res, 400, { ok: false, error: plan.error, plan });
+          return;
+        }
+        if (plan.applied) invalidateUpdateCache(paths, [name]);
+        sendJson(res, 200, {
+          ok: true,
+          plan,
+          ...(plan.applied ? { report: scanWorkspace(paths) } : {}),
+        });
         return;
       }
 

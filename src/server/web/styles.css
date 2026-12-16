@@ -2499,6 +2499,37 @@ dialog.modal.modal-xl { width: min(880px, 95vw); }
   flex-wrap: wrap;
   gap: 6px;
 }
+.sync-option-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 12px;
+}
+.sync-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--canvas-subtle);
+  border: 1px solid var(--canvas-border);
+  font-size: 12px;
+  cursor: pointer;
+}
+.sync-option input { margin-top: 2px; accent-color: var(--accent); }
+.sync-option-title { font-weight: 600; color: var(--ink); }
+.sync-option-meta {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.sync-source-note {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
 .confirm-changelog {
   margin: 0 0 12px;
   padding: 10px 12px;

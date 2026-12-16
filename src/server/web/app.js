@@ -1700,6 +1700,8 @@ function renderHeatmapView() {
     const meta = getAgentMeta(dot.dataset.agentDot);
     if (meta?.color) dot.style.background = meta.color;
   });
+  // 30-day calendar heatmap cells
+  const daily = tel.daily;
   {
     const peak = daily.reduce((best, d) => (!best || d.total > best.total ? d : best), null);
     const totalCalls = daily.reduce((sum, d) => sum + d.total, 0);
@@ -1712,9 +1714,6 @@ function renderHeatmapView() {
       );
     }
   }
-
-  // 30-day calendar heatmap cells
-  const daily = tel.daily;
   const maxDay = Math.max(1, ...daily.map((d) => d.total));
   $("#hm-calendar-grid").innerHTML = daily
     .map((d) => {
@@ -2420,6 +2419,7 @@ async function openDrawer(skillName) {
   $("#drawer-badges").innerHTML = "";
   $("#drawer-desc").textContent = "正在加载技能信息...";
   $("#drawer-agents").innerHTML = "";
+  $("#drawer-sync-btn").hidden = true;
   $("#drawer-source").innerHTML = "";
   $("#drawer-telemetry-block").hidden = true;
   $("#drawer-scripts-block").hidden = true;
@@ -2505,6 +2505,16 @@ async function openDrawer(skillName) {
         `;
       })
       .join("");
+
+    const syncBtn = $("#drawer-sync-btn");
+    if (syncBtn) {
+      const hasActive = sk.instances.some((i) => i.status === "active");
+      const eligible = (state.report?.agents || []).filter(
+        (a) => !sk.instances.some((i) => i.agent === a.id)
+      );
+      syncBtn.hidden = !hasActive || eligible.length === 0;
+      syncBtn.textContent = eligible.length > 0 ? `同步到其他工具 (${eligible.length})…` : "同步到其他工具…";
+    }
 
     if (sk.source.repo) {
       const curChannel = sk.source.channel === "main" ? "main" : "stable";
@@ -2617,6 +2627,148 @@ function closeDrawer() {
   $("#arc-canvas")?.classList.remove("has-inspector");
   syncInspectingRowHighlight();
   syncAllSlidingPills(true);
+}
+
+/* ============================================================
+   SYNC SKILL COPY TO OTHER AGENTS
+   ============================================================ */
+let syncDialogSkill = null;
+let syncDialogPlan = null;
+
+function shortHash(h) {
+  return String(h ?? "").slice(0, 10);
+}
+
+function syncAgentDir(agentId) {
+  return state.report?.agents?.find((a) => a.id === agentId)?.skillsDir ?? "";
+}
+
+function syncSourceNeedsChoice() {
+  const candidates = syncDialogPlan?.candidates ?? [];
+  return new Set(candidates.map((c) => c.contentHash)).size > 1;
+}
+
+function updateSyncConfirmState() {
+  const btn = $("#sync-confirm-btn");
+  if (!btn) return;
+  const targets = document.querySelectorAll('#sync-target-list input[name="sync-target"]:checked');
+  const needSource = syncSourceNeedsChoice();
+  const sourcePicked = document.querySelector('#sync-source-list input[name="sync-source"]:checked');
+  const ok = targets.length > 0 && (!needSource || Boolean(sourcePicked));
+  btn.disabled = !ok;
+  btn.textContent = `确认同步 (${targets.length})`;
+}
+
+async function openSyncDialog(skillName) {
+  try {
+    const data = await api(`/api/sync-copy?name=${encodeURIComponent(skillName)}`);
+    syncDialogSkill = skillName;
+    syncDialogPlan = data.plan;
+    $("#sync-skill-name").textContent = skillName;
+
+    const candidates = data.plan.candidates || [];
+    const ambiguous = syncSourceNeedsChoice();
+    const srcSection = $("#sync-source-section");
+    const srcSingle = $("#sync-source-single");
+    if (ambiguous) {
+      srcSection.hidden = false;
+      srcSingle.hidden = true;
+      $("#sync-source-list").innerHTML = candidates
+        .map(
+          (c) => `
+          <label class="sync-option">
+            <input type="radio" name="sync-source" value="${esc(c.agent)}" />
+            <div>
+              <div class="sync-option-title">${esc(getAgentMeta(c.agent).label)}
+                <span class="sync-option-meta">${esc(shortHash(c.contentHash))}${
+                  c.matchesBaseline === true
+                    ? " · 与上游一致"
+                    : c.matchesBaseline === false
+                      ? " · 本地已改"
+                      : ""
+                }${c.isLink ? " · 链接副本" : ""}</span>
+              </div>
+              <div class="sync-option-meta">${esc(c.path)}</div>
+            </div>
+          </label>`
+        )
+        .join("");
+    } else {
+      srcSection.hidden = true;
+      srcSingle.hidden = false;
+      const src = data.plan.source;
+      srcSingle.textContent = src
+        ? `将复制源副本：${getAgentMeta(src.agent).label}（${src.path}）`
+        : "";
+    }
+
+    const eligible = data.plan.eligibleTargets || [];
+    $("#sync-target-list").innerHTML =
+      eligible.length > 0
+        ? eligible
+            .map(
+              (a) => `
+          <label class="sync-option">
+            <input type="checkbox" name="sync-target" value="${esc(a)}" />
+            <div>
+              <div class="sync-option-title">${esc(getAgentMeta(a).label)}</div>
+              <div class="sync-option-meta">${esc(syncAgentDir(a))}</div>
+            </div>
+          </label>`
+            )
+            .join("")
+        : `<div class="list-meta">所有 AI 工具都已有该技能，没有可同步的目标。</div>`;
+
+    updateSyncConfirmState();
+    $("#sync-dialog").showModal();
+  } catch (err) {
+    showToast(`无法准备同步：${err.message}`);
+  }
+}
+
+async function applySyncCopy() {
+  if (!syncDialogSkill) return;
+  const to = [...document.querySelectorAll('#sync-target-list input[name="sync-target"]:checked')].map(
+    (i) => i.value
+  );
+  if (to.length === 0) return;
+  const body = { name: syncDialogSkill, to };
+  if (syncSourceNeedsChoice()) {
+    const picked = document.querySelector('#sync-source-list input[name="sync-source"]:checked');
+    if (!picked) return;
+    body.from = picked.value;
+  }
+  const btn = $("#sync-confirm-btn");
+  btn.disabled = true;
+  btn.textContent = "同步中...";
+  try {
+    const data = await api("/api/sync-copy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const plan = data.plan;
+    const created = (plan.targets || []).filter((t) => t.created).map((t) => getAgentMeta(t.agent).label);
+    const skipped = (plan.targets || [])
+      .filter((t) => t.action === "skip")
+      .map((t) => `${getAgentMeta(t.agent).label}（${t.reason}）`);
+    const failed = (plan.targets || []).filter((t) => t.error);
+    $("#sync-dialog").close();
+    if (data.report) {
+      state.report = data.report;
+      renderAll();
+    }
+    if (state.drawerSkill) openDrawer(state.drawerSkill);
+    const parts = [];
+    if (created.length > 0) parts.push(`已同步到 ${created.join("、")}`);
+    if (skipped.length > 0) parts.push(`跳过：${skipped.join("、")}`);
+    if (failed.length > 0) parts.push(`失败：${failed.map((t) => `${t.agent}: ${t.error}`).join("、")}`);
+    showToast(parts.join("；") || "没有可同步的目标");
+  } catch (err) {
+    showToast(`同步失败：${err.message}`);
+    btn.disabled = false;
+    updateSyncConfirmState();
+  }
 }
 
 /* ============================================================
@@ -4578,6 +4730,18 @@ $("#discover-results").addEventListener("click", (e) => {
 
 $("#bind-cancel").addEventListener("click", () => $("#bind-dialog").close());
 $("#bind-close-x")?.addEventListener("click", () => $("#bind-dialog").close());
+
+$("#drawer-sync-btn").addEventListener("click", () => {
+  if (state.drawerSkill) openSyncDialog(state.drawerSkill);
+});
+$("#sync-cancel").addEventListener("click", () => $("#sync-dialog").close());
+$("#sync-close-x")?.addEventListener("click", () => $("#sync-dialog").close());
+$("#sync-dialog").addEventListener("change", () => updateSyncConfirmState());
+$("#sync-confirm-btn").addEventListener("click", applySyncCopy);
+$("#sync-dialog").addEventListener("close", () => {
+  syncDialogSkill = null;
+  syncDialogPlan = null;
+});
 $("#bind-detect-btn").addEventListener("click", runBindDetect);
 $("#bind-discover-btn").addEventListener("click", () => {
   const name = $("#bind-skill-name").textContent;

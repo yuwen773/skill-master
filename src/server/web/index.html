@@ -5,21 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Skill Master · 跨 Agent 技能工作台</title>
   <meta name="theme-color" id="meta-theme-color" content="#e9ecf1" />
-  <script>
-    try {
-      var __saved = localStorage.getItem("sm.arc.theme.v2");
-      if (!["mist", "periwinkle", "sunset", "glacier", "midnight", "ember"].includes(__saved)) {
-        var __legacy = localStorage.getItem("sm.arc.theme");
-        if (__legacy === "midnight" || __legacy === "ember") __saved = __legacy;
-        else if (__legacy) __saved = "mist";
-        else __saved = window.matchMedia("(prefers-color-scheme: dark)").matches ? "midnight" : "mist";
-      }
-      document.documentElement.dataset.theme = __saved;
-      var __tc = document.querySelector('meta[name="theme-color"]');
-      var __bgs = { mist: "#e9ecf1", periwinkle: "#dde3f6", sunset: "#f2d5c9", glacier: "#d8ecf3", midnight: "#14161f", ember: "#121217" };
-      if (__tc && __bgs[__saved]) __tc.setAttribute("content", __bgs[__saved]);
-    } catch (e) {}
-  </script>
+  <script src="/theme-init.js"></script>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -529,6 +515,7 @@
         <div class="drawer-block">
           <div class="block-label">在哪些 AI 工具里开启（可分别开关）</div>
           <div id="drawer-agents" class="agent-switch-list"></div>
+          <button type="button" id="drawer-sync-btn" class="btn btn-secondary btn-sm" style="margin-top:8px" hidden>同步到其他工具…</button>
         </div>
 
         <div class="drawer-block">
@@ -616,6 +603,32 @@
         </div>
       </div>
     </form>
+  </dialog>
+
+  <!-- Sync Copies to Other Agents Modal -->
+  <dialog id="sync-dialog" class="modal" aria-labelledby="sync-title">
+    <div class="confirm-body">
+      <div class="modal-head-row">
+        <h3 id="sync-title">同步副本到其他工具</h3>
+        <button type="button" id="sync-close-x" class="icon-btn" title="关闭" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <p class="modal-sub">将「<strong id="sync-skill-name"></strong>」的现有副本复制到所选 AI 工具目录。仅新增缺失副本，不覆盖已有副本，也不删除任何文件。</p>
+      <div id="sync-source-section" hidden>
+        <div class="block-label">已有副本内容不一致，请选择源副本</div>
+        <div id="sync-source-list" class="sync-option-list"></div>
+      </div>
+      <div id="sync-source-single" class="sync-source-note" hidden></div>
+      <div>
+        <div class="block-label">同步到（尚无该技能的工具）</div>
+        <div id="sync-target-list" class="sync-option-list"></div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="sync-cancel" class="btn btn-secondary">取消</button>
+        <button type="button" id="sync-confirm-btn" class="btn btn-primary" disabled>确认同步 (0)</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Batch Discovery & Explicit Review Modal -->

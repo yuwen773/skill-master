@@ -25,6 +25,7 @@ import { bindUserSource, computeCopyHashes, getUserBinding, parseGithubInput, se
 import { fixSafeLintDefectWithSnapshot } from "../core/doctor.js";
 import { describeError, getLogFilePath, initLogger, logError, logWarn } from "../core/logger.js";
 import { stashSkill, unstashSkill } from "../core/stash.js";
+import { syncSkillCopy } from "../core/sync-copy.js";
 import { refreshLocalTelemetry } from "../core/telemetry.js";
 import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
 import { invalidateUpdateCache, mergeUpdateCache, readUpdateCache, replaceUpdateCache } from "../core/update-cache.js";
@@ -46,7 +47,7 @@ const BOOLEAN_FLAGS = new Set([
   "fix",
 ]);
 
-const VALUE_FLAGS = new Set(["home", "port", "agent", "status", "name", "subpath", "branch", "days"]);
+const VALUE_FLAGS = new Set(["home", "port", "agent", "status", "name", "subpath", "branch", "days", "from", "to"]);
 
 const ALL_FLAGS = [...BOOLEAN_FLAGS, ...VALUE_FLAGS];
 
@@ -195,6 +196,10 @@ Usage:
 
   skill-master unstash <name...> [--agent claude,agents] [--dry-run] (aliases: pop, enable)
       Restore stashed skill(s) back to their exact original agent directory
+
+  skill-master sync <name> --to <agent,agent> [--from <agent>] [--dry-run] [--json]
+      Copy an existing local skill copy into other agent directories (physical copy; never overwrites).
+      When existing copies differ, pass --from to pick the source copy.
 
   skill-master discover [name...] [--interactive|-i] [--json]  (or: sm discover)
       Discover candidate GitHub sources (skills.sh + SkillHub + local clues + GitHub)
@@ -505,6 +510,105 @@ async function main(): Promise<void> {
       if (missing.length > 0 || errors.length > 0) {
         process.exitCode = 1;
       }
+      return;
+    }
+
+    case "sync": {
+      const [skillName] = rest;
+      if (!skillName) {
+        console.error(
+          "Usage: skill-master sync <name> --to <agent,agent> [--from <agent>] [--dry-run] [--json]"
+        );
+        process.exitCode = 2;
+        return;
+      }
+      const known = getKnownAgentIds(paths);
+      const parseAgentList = (raw: unknown, flagName: string): AgentId[] | undefined => {
+        if (raw === undefined) return undefined;
+        if (typeof raw !== "string" || !raw.trim()) {
+          console.error(`--${flagName} 缺少 Agent ID。可用 Agent ID：${known.join(", ")}`);
+          process.exitCode = 2;
+          return undefined;
+        }
+        const parts = raw
+          .split(",")
+          .map((x) => x.trim().toLowerCase())
+          .filter(Boolean);
+        const invalid = parts.filter((x) => !known.includes(x));
+        if (parts.length === 0 || invalid.length > 0) {
+          console.error(
+            `未知的 Agent ID：${invalid.join(", ") || "(空)"}。可用 Agent ID：${known.join(", ")}`
+          );
+          process.exitCode = 2;
+          return undefined;
+        }
+        return Array.from(new Set(parts));
+      };
+      const to = parseAgentList(flags.to, "to");
+      if (!to) return;
+      if (to.length === 0) {
+        console.error(`--to 不能为空。可用 Agent ID：${known.join(", ")}`);
+        process.exitCode = 2;
+        return;
+      }
+      let from: AgentId | undefined;
+      if (flags.from !== undefined) {
+        const parsedFrom = parseAgentList(flags.from, "from");
+        if (!parsedFrom) return;
+        if (parsedFrom.length !== 1) {
+          console.error("--from 只能指定一个 Agent ID。");
+          process.exitCode = 2;
+          return;
+        }
+        from = parsedFrom[0];
+      }
+      const plan = syncSkillCopy(paths, skillName, { from, to, dryRun });
+      if (asJson) {
+        console.log(JSON.stringify(plan, null, 2));
+        if (plan.error || plan.targets.some((t) => t.error)) process.exitCode = 1;
+        return;
+      }
+      if (plan.error) {
+        console.error(`[BLOCKED] ${plan.error}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`\n=== Sync Copy: ${skillName} ===`);
+      console.log(`Active copies (${plan.candidates.length}):`);
+      for (const c of plan.candidates) {
+        const base =
+          c.matchesBaseline === true
+            ? "matches upstream"
+            : c.matchesBaseline === false
+              ? "locally modified"
+              : "no baseline";
+        console.log(
+          `  - ${c.agent.padEnd(10)} ${c.contentHash.slice(0, 12)} ${c.isLink ? "[link]" : "[dir] "} ${base}  ${c.path}`
+        );
+      }
+      if (plan.source) {
+        console.log(`Source: ${plan.source.agent} (${plan.source.path})`);
+      }
+      for (const t of plan.targets) {
+        if (t.action === "skip") {
+          console.log(`  [SKIP] ${t.agent}: ${t.reason}`);
+        } else if (t.error) {
+          console.log(`  [FAIL] ${t.agent}: ${t.error}`);
+        } else if (t.created) {
+          console.log(`  [SYNCED] ${t.agent} -> ${t.targetPath}`);
+        } else {
+          console.log(`  [PLAN] ${t.agent} -> ${t.targetPath}`);
+        }
+      }
+      if (dryRun) {
+        console.log("\nDry run: nothing written. Re-run without --dry-run to apply.");
+      } else if (plan.applied) {
+        const n = plan.targets.filter((t) => t.created).length;
+        console.log(`\nSynced ${n} copy(s).`);
+      } else if (!plan.targets.some((t) => t.action === "create")) {
+        console.log("\nNo copies created (all targets skipped).");
+      }
+      if (plan.targets.some((t) => t.error)) process.exitCode = 1;
       return;
     }
 
