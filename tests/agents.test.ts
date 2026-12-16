@@ -137,6 +137,35 @@ describe("automatic agent provider discovery", () => {
     expect(report3.skills.find((s) => s.name === "my-flow")?.activeAgents).toEqual(["my-ai"]);
   });
 
+  it("discovers DeepSeek Harness (~/.dsh/skills) and skips its .system child", () => {
+    const home = makeTempHome();
+    fs.mkdirSync(path.join(home, ".dsh"), { recursive: true });
+    fs.mkdirSync(path.join(home, ".dsh", "skills", "dsh-demo"), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, ".dsh", "skills", "dsh-demo", "SKILL.md"),
+      "---\nname: dsh-demo\ndescription: DSH skill\n---\n# Demo\n",
+      "utf8"
+    );
+    fs.mkdirSync(path.join(home, ".dsh", "skills", ".system", "hidden"), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, ".dsh", "skills", ".system", "hidden", "SKILL.md"),
+      "---\nname: hidden\ndescription: Should be skipped\n---\n",
+      "utf8"
+    );
+
+    const paths = getRuntimePaths(home);
+    expect(paths.agentDirs.dsh).toBe(path.join(home, ".dsh", "skills"));
+    const report = scanWorkspace(paths);
+    const dsh = report.agents.find((a) => a.id === "dsh");
+
+    expect(dsh?.label).toBe("DeepSeek Harness");
+    expect(dsh?.detected).toBe(true);
+    expect(dsh?.signals).toContain("home-dir");
+    expect(dsh?.activeCount).toBe(1);
+    expect(report.skills.find((s) => s.name === "dsh-demo")?.activeAgents).toEqual(["dsh"]);
+    expect(report.skills.find((s) => s.name === "hidden")).toBeUndefined();
+  });
+
   it("findExecutableOnPath returns undefined when PATH is empty or missing", () => {
     expect(findExecutableOnPath(["claude"], { envPath: "" })).toBeUndefined();
   });

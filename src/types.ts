@@ -10,7 +10,8 @@ export type BuiltInAgentId =
   | "openclaw"
   | "cline"
   | "roo"
-  | "kiro";
+  | "kiro"
+  | "dsh";
 
 export type AgentId = string;
 

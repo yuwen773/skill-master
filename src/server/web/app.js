@@ -16,6 +16,7 @@ const AGENT_INFO = {
   cline: { label: "Cline", color: "#0ea5e9" },
   roo: { label: "Roo Code", color: "#ec4899" },
   kiro: { label: "Kiro", color: "#7c3aed" },
+  dsh: { label: "DeepSeek Harness", color: "#4d6bfe" },
 };
 
 const SIGNAL_LABELS = {

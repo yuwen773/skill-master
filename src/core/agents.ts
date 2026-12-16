@@ -162,6 +162,16 @@ export function getBuiltInAgentSpecs(homeDir: string): AgentProviderSpec[] {
       cliBins: ["kiro", "kiro-cli"],
       priority: 120,
     },
+    {
+      // DeepSeek Harness user-scope skills: ~/.dsh/skills (skips .system; also reads ~/.agents/skills, already scanned as "agents")
+      id: "dsh" satisfies BuiltInAgentId,
+      label: "DeepSeek Harness",
+      color: "#4d6bfe",
+      skillsDir: path.join(homeDir, ".dsh", "skills"),
+      homeDirs: [path.join(homeDir, ".dsh")],
+      cliBins: ["dsh"],
+      priority: 130,
+    },
   ];
 }
 

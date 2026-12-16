@@ -102,4 +102,5 @@ export const ALL_AGENTS: AgentId[] = [
   "cline",
   "roo",
   "kiro",
+  "dsh",
 ];
