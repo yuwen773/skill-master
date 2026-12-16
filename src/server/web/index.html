@@ -106,7 +106,7 @@
 
         <div id="sidebar-suites-section" hidden>
           <div class="arc-divider" style="margin-bottom:10px"></div>
-          <div class="arc-section-head" style="margin-bottom:6px"><span>仓库套件</span></div>
+          <div class="arc-section-head" style="margin-bottom:6px"><span data-tip="同一 GitHub 仓库或本地仓库下的一组技能，自动归组">仓库套件</span></div>
           <div class="arc-nav-list" id="sidebar-suites"></div>
         </div>
       </div>
@@ -144,13 +144,13 @@
           <div class="canvas-title-wrap">
             <h1 class="canvas-h1" id="page-title">全部工具</h1>
             <div class="canvas-meta">
-              <button type="button" class="meta-link" id="meta-goto-active"><strong id="meta-active">-</strong> 已启用</button>
+              <button type="button" class="meta-link" id="meta-goto-active" data-tip="当前范围内已启用的技能数量，点击筛选已启用技能"><strong id="meta-active">-</strong> 已启用</button>
               <span class="meta-sep" aria-hidden="true">·</span>
-              <button type="button" class="meta-link" id="meta-goto-stashed"><strong id="meta-stashed">-</strong> 已暂存</button>
+              <button type="button" class="meta-link" id="meta-goto-stashed" data-tip="已暂存 = 停用但保留文件，随时可恢复"><strong id="meta-stashed">-</strong> 已暂存</button>
               <span class="meta-sep" aria-hidden="true">·</span>
-              <button type="button" class="meta-link" id="meta-goto-updates">已关联 <strong id="meta-tracked">-</strong></button>
+              <button type="button" class="meta-link" id="meta-goto-updates" data-tip="已关联 = 绑定了上游 GitHub 仓库，能检查更新和回滚">已关联 <strong id="meta-tracked">-</strong></button>
               <span class="meta-sep" aria-hidden="true">·</span>
-              <button type="button" class="meta-link" id="meta-goto-doctor">体检 <strong id="meta-health">-</strong></button>
+              <button type="button" class="meta-link" id="meta-goto-doctor" data-tip="健康体检发现的问题数量，点击查看详情">体检 <strong id="meta-health">-</strong></button>
             </div>
           </div>
           <div class="canvas-actions">
@@ -176,8 +176,8 @@
             <div class="arc-tabs" id="status-filters" role="group" aria-label="状态筛选">
               <button type="button" class="arc-tab active" data-filter="all" aria-pressed="true">全部</button>
               <button type="button" class="arc-tab" data-filter="active" aria-pressed="false">已启用</button>
-              <button type="button" class="arc-tab" data-filter="stashed" aria-pressed="false">已暂存</button>
-              <button type="button" class="arc-tab" data-filter="cold" aria-pressed="false" hidden>未用</button>
+              <button type="button" class="arc-tab" data-filter="stashed" aria-pressed="false" data-tip="已暂存 = 停用但不删除文件，随时可恢复">已暂存</button>
+              <button type="button" class="arc-tab" data-filter="cold" aria-pressed="false" hidden data-tip="近 30 天未被任何 AI 工具调用过的已启用技能">未用</button>
             </div>
             <div class="subbar-right">
               <div class="inline-search">
@@ -214,9 +214,9 @@
                   <div class="view-menu-group">
                     <div class="view-menu-label">更多筛选</div>
                     <div class="view-menu-chips" id="more-filters" role="group" aria-label="更多筛选">
-                      <button type="button" class="arc-tab" data-filter="auto" aria-pressed="false">自动触发</button>
-                      <button type="button" class="arc-tab" data-filter="slash-only" aria-pressed="false">仅 /命令</button>
-                      <button type="button" class="arc-tab" data-filter="untracked" aria-pressed="false">未关联仓库</button>
+                      <button type="button" class="arc-tab" data-filter="auto" aria-pressed="false" data-tip="模型可根据技能描述自动决定是否调用">自动触发</button>
+                      <button type="button" class="arc-tab" data-filter="slash-only" aria-pressed="false" data-tip="不会自动触发，需要手动输入 /技能名 调用">仅 /命令</button>
+                      <button type="button" class="arc-tab" data-filter="untracked" aria-pressed="false" data-tip="尚未绑定上游 GitHub 仓库，无法检查更新">未关联仓库</button>
                     </div>
                   </div>
                 </div>
@@ -240,6 +240,7 @@
                 <li><span class="onboarding-num">3</span><span>用「＋ 添加技能」安装新技能，或点技能名把已有副本同步到其他工具。</span></li>
               </ol>
               <div class="onboarding-actions">
+                <button type="button" class="btn btn-primary btn-sm" data-onboarding-go="tour">开始导览</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-onboarding-go="updates">检查更新</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-onboarding-go="doctor">打开体检</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-onboarding-go="install">添加技能</button>
@@ -322,12 +323,12 @@
                   <div class="hm-metric-sub" id="hm-updated-at">-</div>
                 </div>
                 <div class="hm-metric">
-                  <div class="hm-metric-label">技能利用率</div>
+                  <div class="hm-metric-label" data-tip="近 30 天有调用记录的已启用技能占比">技能利用率</div>
                   <div class="hm-metric-num" id="hm-util-rate">-</div>
                   <div class="hm-metric-sub" id="hm-util-sub">-</div>
                 </div>
                 <div class="hm-metric">
-                  <div class="hm-metric-label">30 天未用（已启用）</div>
+                  <div class="hm-metric-label" data-tip="已启用但近 30 天一次都没被调用的技能，可暂存以减少干扰">30 天未用（已启用）</div>
                   <div class="hm-metric-num" id="hm-cold-count" style="color:var(--warn)">0</div>
                   <div class="hm-metric-sub">可一键暂存减少干扰</div>
                 </div>
@@ -406,11 +407,11 @@
               <div class="updates-filter-bar" id="updates-filter-bar">
                 <div class="arc-tabs" id="updates-status-filters" role="group" aria-label="按更新状态筛选">
                   <button type="button" class="arc-tab" data-updates-filter="all" aria-pressed="false">全部 <span class="uf-count"></span></button>
-                  <button type="button" class="arc-tab active" data-updates-filter="available" aria-pressed="true">待升级 <span class="uf-count"></span></button>
-                  <button type="button" class="arc-tab" data-updates-filter="local-modified" aria-pressed="false">本地已改 <span class="uf-count"></span></button>
-                  <button type="button" class="arc-tab" data-updates-filter="error" aria-pressed="false">检查失败 <span class="uf-count"></span></button>
-                  <button type="button" class="arc-tab" data-updates-filter="untracked" aria-pressed="false">未关联 <span class="uf-count"></span></button>
-                  <button type="button" class="arc-tab" data-updates-filter="latest" aria-pressed="false">已最新 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab active" data-updates-filter="available" aria-pressed="true" data-tip="上游有比本地更新的版本，可以升级">待升级 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab" data-updates-filter="local-modified" aria-pressed="false" data-tip="本地文件被改过，升级前会先备份并提示覆盖">本地已改 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab" data-updates-filter="error" aria-pressed="false" data-tip="无法读取上游仓库或网络失败，可稍后重试检查">检查失败 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab" data-updates-filter="untracked" aria-pressed="false" data-tip="尚未绑定上游 GitHub 仓库">未关联 <span class="uf-count"></span></button>
+                  <button type="button" class="arc-tab" data-updates-filter="latest" aria-pressed="false" data-tip="已经是最新版本，无需升级">已最新 <span class="uf-count"></span></button>
                 </div>
                 <div class="inline-search updates-search">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted);flex-shrink:0" aria-hidden="true"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-4.2-4.2"/></svg>
@@ -463,10 +464,10 @@
               <h2 class="group-heading" style="margin:0;padding:0">体检发现</h2>
               <div class="arc-tabs" id="doctor-category-filters" role="group" aria-label="按问题类别筛选">
                 <button type="button" class="arc-tab active" aria-pressed="true" data-doc-cat="all">全部</button>
-                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="runtime" title="路径失效、找不到命令等运行环境问题">运行问题</button>
-                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="portability" title="同一技能在不同 AI 工具目录中的差异">跨工具兼容</button>
-                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="silent-failure" title="BOM、SKILL.md 文件名大小写等可一键修复的格式问题">编码与格式</button>
-                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="routing" title="自动触发方式、说明书过长影响匹配等问题">触发与篇幅</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="runtime" data-tip="路径失效、找不到命令等运行环境问题">运行问题</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="portability" data-tip="同一技能在不同 AI 工具目录中的差异">跨工具兼容</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="silent-failure" data-tip="BOM、SKILL.md 文件名大小写等可一键修复的格式问题">编码与格式</button>
+                <button type="button" class="arc-tab" aria-pressed="false" data-doc-cat="routing" data-tip="自动触发方式、说明书过长影响匹配等问题">触发与篇幅</button>
               </div>
             </div>
             <p class="view-lead" id="doctor-cat-hint" hidden></p>
@@ -815,7 +816,8 @@
       <div class="glossary-item"><dt>回滚快照</dt><dd>升级或修复前自动保存的文件快照，出问题时可一键恢复到之前版本。</dd></div>
     </dl>
     <div class="modal-actions">
-      <button type="button" id="glossary-close" class="btn btn-secondary">知道了</button>
+      <button type="button" id="glossary-replay-guide" class="btn btn-secondary">重新观看新手导览</button>
+      <button type="button" id="glossary-close" class="btn btn-primary">知道了</button>
     </div>
   </dialog>
 
@@ -840,6 +842,47 @@
     <button type="button" id="toast-undo" class="toast-undo" hidden>撤销</button>
   </div>
   <div id="sr-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- First-run Welcome Dialog -->
+  <dialog id="guide-welcome-dialog" class="modal guide-welcome" aria-labelledby="guide-welcome-title">
+    <div class="guide-welcome-head">
+      <img src="/assets/logo.svg" alt="" width="34" height="34" aria-hidden="true" />
+      <div>
+        <h3 id="guide-welcome-title">欢迎使用 Skill Master</h3>
+        <p class="guide-welcome-stats" id="guide-welcome-stats">统一管理本机各 AI 工具的技能</p>
+      </div>
+    </div>
+    <ul class="guide-welcome-points">
+      <li><strong>开关即启用 / 暂存</strong><span>关闭开关只是停用，不删文件，随时可恢复。</span></li>
+      <li><strong>升级与回滚</strong><span>查看文件变更与风险，升级前自动保存快照。</span></li>
+      <li><strong>健康体检</strong><span>排查路径、兼容、编码与篇幅问题，可一键修复。</span></li>
+    </ul>
+    <p class="modal-sub" style="margin:0">第一次使用？可以花 30 秒跟着导览逛一遍，之后随时能在左侧「?」里重看。</p>
+    <div class="modal-actions">
+      <button type="button" id="guide-welcome-skip" class="btn btn-secondary">先自己看看</button>
+      <button type="button" id="guide-welcome-start" class="btn btn-primary">带我逛一遍</button>
+    </div>
+  </dialog>
+
+  <!-- Spotlight Tour Layer -->
+  <div id="tour-layer" class="tour-layer" hidden>
+    <div id="tour-spotlight" class="tour-spotlight" aria-hidden="true"></div>
+    <div id="tour-bubble" class="tour-bubble" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-body" tabindex="-1">
+      <div class="tour-progress" id="tour-progress"></div>
+      <h4 id="tour-title"></h4>
+      <p id="tour-body"></p>
+      <div class="tour-actions">
+        <button type="button" class="btn-link tour-skip" id="tour-skip">跳过导览</button>
+        <div class="tour-nav">
+          <button type="button" class="btn btn-secondary btn-sm" id="tour-prev">上一步</button>
+          <button type="button" class="btn btn-primary btn-sm" id="tour-next">下一步</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Jargon Tooltip -->
+  <div id="sm-tooltip" class="sm-tooltip" role="tooltip" hidden></div>
 
   <script src="/app.js"></script>
 </body>

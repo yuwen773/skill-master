@@ -1396,7 +1396,7 @@ function renderSingleSkillRow(sk) {
   const upd = getUpdateFor(sk.name);
   const updBadge =
     upd?.status === "update-available"
-      ? `<span class="pill update-ready">${esc(upd.remoteVersion || "有新版")}</span>`
+      ? `<span class="pill update-ready" data-tip="上游有新版本，可在「升级与回滚」中查看变更并升级">${esc(upd.remoteVersion || "有新版")}</span>`
       : "";
 
   const scopedDefects =
@@ -1405,7 +1405,7 @@ function renderSingleSkillRow(sk) {
       : sk.defects;
   const defectBadge =
     scopedDefects.length > 0
-      ? `<span class="pill ${scopedDefects.some((d) => d.severity === "HIGH") ? "danger" : "warn"}">体检·${scopedDefects.length}</span>`
+      ? `<span class="pill ${scopedDefects.some((d) => d.severity === "HIGH") ? "danger" : "warn"}" data-tip="健康体检发现 ${scopedDefects.length} 项提示，点击技能查看详情">体检·${scopedDefects.length}</span>`
       : "";
 
   const switchScopeLabel = state.agent === "all" ? "全部工具" : getAgentMeta(state.agent).label;
@@ -1842,7 +1842,11 @@ function renderSingleUpdateCard(u) {
     : OWNER_LABELS[u.owner] ?? u.owner;
 
   const trackLabel =
-    u.trackUsed === "release" ? "渠道 Release 正式版" : u.trackUsed === "main" ? "渠道 main 分支" : "";
+    u.trackUsed === "release"
+      ? `<span data-tip="更新渠道：优先跟随正式 Release，没有 Release 时追踪 main 分支">渠道 Release 正式版</span>`
+      : u.trackUsed === "main"
+        ? `<span data-tip="更新渠道：优先跟随正式 Release，没有 Release 时追踪 main 分支">渠道 main 分支</span>`
+        : "";
 
   const verBadge = u.remoteVersion
     ? `<span class="pill" style="font-family:var(--font-mono)">${esc(u.localVersion ? `${u.localVersion} → ${u.remoteVersion}` : u.remoteVersion)}</span>`
@@ -1851,7 +1855,9 @@ function renderSingleUpdateCard(u) {
       : "";
 
   const copiesLabel =
-    u.copiesCount && u.copiesCount > 1 ? `同步 ${u.copiesCount} 副本` : "";
+    u.copiesCount && u.copiesCount > 1
+      ? `<span data-tip="同一个技能在多个 AI 工具目录里的副本数量，升级时会一起同步">同步 ${u.copiesCount} 副本</span>`
+      : "";
 
   const staleLabel =
     u.isStale && typeof u.staleDays === "number"
@@ -2581,7 +2587,7 @@ async function openDrawer(skillName) {
         <div>
           <strong>${esc(OWNER_LABELS[sk.owner] ?? sk.owner)}</strong><br/>
           <a href="${esc(safeUrl(`https://github.com/${sk.source.repo}`))}" target="_blank" rel="noreferrer" class="btn-link">github.com/${esc(sk.source.repo)}${sk.source.subpath ? "/" + esc(sk.source.subpath) : ""} ↗</a><br/>
-          <span style="color:var(--muted)">当前频道：${curChannel === "main" ? "追踪主干 (main)" : "正式版 (Release)"}</span>
+          <span style="color:var(--muted)" data-tip="更新渠道：优先跟随正式 Release，没有 Release 时追踪 main 分支">当前频道：${curChannel === "main" ? "追踪主干 (main)" : "正式版 (Release)"}</span>
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap">
           <button type="button" class="btn btn-secondary btn-sm" data-switch-channel="${esc(sk.name)}" data-next-channel="${nextChannel}" aria-label="将 ${esc(sk.name)} 切换到${nextChannel === "main" ? "主干 (main)" : "正式版 (Release)"}频道">切到${nextChannel === "main" ? "主干 (main)" : "正式版 (Release)"}</button>
@@ -2886,6 +2892,7 @@ function renderCmdList(query) {
     { id: "action:telemetry", label: "重新扫描近 30 天本机会话日志", tag: "统计" },
     { id: "action:discover", label: "批量查找未关联技能的 GitHub 仓库", tag: "仓库" },
     { id: "action:check", label: "检查全部技能上游更新", tag: "更新" },
+    { id: "action:guide", label: "重新观看新手导览", tag: "引导" },
     { id: "view:doctor", label: "打开「健康体检」排查兼容与格式问题", tag: "体检" },
     { id: "view:install", label: "打开「添加技能」搜索或粘贴 GitHub 链接", tag: "添加" },
     { id: "view:stashed", label: "在技能库查看已暂存的技能", tag: "暂存" },
@@ -2962,6 +2969,8 @@ function executeCmd(cmdId) {
     openBatchDiscoverModal();
   } else if (cmdId === "action:check") {
     runCheckUpdates();
+  } else if (cmdId === "action:guide") {
+    startTour();
   }
 }
 
@@ -4531,6 +4540,8 @@ $("#onboarding-card")?.addEventListener("click", (e) => {
     switchView("doctor");
   } else if (target === "install") {
     switchView("install");
+  } else if (target === "tour") {
+    startTour();
   }
 });
 $("#open-glossary")?.addEventListener("click", () => {
@@ -5510,12 +5521,344 @@ function handleRouteHashChange() {
 window.addEventListener("hashchange", handleRouteHashChange);
 window.addEventListener("popstate", handleRouteHashChange);
 
+/* ============================================================
+   JARGON TOOLTIPS
+   ============================================================ */
+let tooltipTarget = null;
+function hideTooltip() {
+  const tip = $("#sm-tooltip");
+  if (tip) tip.hidden = true;
+  if (tooltipTarget) tooltipTarget.removeAttribute("aria-describedby");
+  tooltipTarget = null;
+}
+function showTooltip(target) {
+  const text = target?.dataset?.tip;
+  if (!text) return;
+  const tip = $("#sm-tooltip");
+  if (!tip) return;
+  if (tooltipTarget && tooltipTarget !== target) tooltipTarget.removeAttribute("aria-describedby");
+  tooltipTarget = target;
+  tip.textContent = text;
+  tip.hidden = false;
+  const rect = target.getBoundingClientRect();
+  const tw = tip.offsetWidth;
+  const th = tip.offsetHeight;
+  let left = rect.left + rect.width / 2 - tw / 2;
+  left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
+  let top = rect.bottom + 8;
+  if (top + th > window.innerHeight - 8) top = rect.top - th - 8;
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(Math.max(8, top))}px`;
+  target.setAttribute("aria-describedby", "sm-tooltip");
+}
+document.addEventListener("mouseover", (e) => {
+  const target = e.target.closest?.("[data-tip]");
+  if (!target) {
+    if (tooltipTarget) hideTooltip();
+    return;
+  }
+  if (target !== tooltipTarget) showTooltip(target);
+});
+document.addEventListener("mouseout", (e) => {
+  if (!tooltipTarget) return;
+  const related = e.relatedTarget;
+  if (related && tooltipTarget.contains(related)) return;
+  hideTooltip();
+});
+document.addEventListener("focusin", (e) => {
+  const target = e.target.closest?.("[data-tip]");
+  if (target) showTooltip(target);
+});
+document.addEventListener("focusout", () => hideTooltip());
+window.addEventListener("scroll", hideTooltip, true);
+window.addEventListener("resize", hideTooltip);
+
+/* ============================================================
+   FIRST-RUN WELCOME & SPOTLIGHT TOUR
+   ============================================================ */
+const GUIDE_SEEN_KEY = "sm-guide-welcome-seen-v1";
+function hasSeenGuideWelcome() {
+  try {
+    return localStorage.getItem(GUIDE_SEEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function markGuideWelcomeSeen() {
+  try {
+    localStorage.setItem(GUIDE_SEEN_KEY, "1");
+  } catch {}
+}
+
+function maybeShowGuideWelcome() {
+  if (hasSeenGuideWelcome()) return;
+  const dlg = $("#guide-welcome-dialog");
+  if (!dlg || dlg.open) return;
+  const detected = (state.report?.agents || []).filter((a) => a.detected);
+  const skills = state.report?.skills?.length ?? 0;
+  const stats = $("#guide-welcome-stats");
+  if (stats) {
+    stats.textContent =
+      skills > 0
+        ? `已发现 ${detected.length} 个 AI 工具、${skills} 个技能`
+        : `已发现 ${detected.length} 个 AI 工具，还没有扫描到技能`;
+  }
+  dlg.showModal();
+}
+
+const TOUR_STEPS = [
+  {
+    target: () => "#fav-agents",
+    sidebar: true,
+    title: "先选 AI 工具",
+    body: "这里列出本机发现的 AI 工具。点任意工具可只看它名下的技能，点「全部工具」回到全局视图。",
+  },
+  {
+    target: () => "#open-cmd",
+    sidebar: true,
+    title: "搜索技能或命令",
+    body: "点这里或按 Ctrl+K 打开命令面板：搜索技能、跳转视图、检查更新都能一步完成。",
+  },
+  {
+    ensureView: "skills",
+    target: () => "#skills-list .arc-row",
+    fallback: () => "#skills-list",
+    title: "开关即启用 / 暂存",
+    body: "打开开关即启用，关闭即暂存（不删除文件，随时恢复）。点技能名可打开详情，分别控制每个工具里的副本或同步到其他工具。",
+  },
+  {
+    ensureView: "skills",
+    target: () => "#view-menu-btn",
+    title: "排序与更多筛选",
+    body: "在这里切换排序、分组方式，也能筛选「自动触发 / 仅命令 / 未关联仓库」这些特殊情况。",
+  },
+  {
+    ensureView: "skills",
+    sidebar: true,
+    target: () => '#nav-views [data-view="updates"]',
+    title: "升级与回滚",
+    body: "检查上游更新，升级前先看文件变更与风险提示；每次升级都会自动保存回滚快照。",
+  },
+  {
+    ensureView: "skills",
+    sidebar: true,
+    target: () => '#nav-views [data-view="doctor"]',
+    title: "健康体检",
+    body: "排查路径失效、跨工具兼容、编码格式和说明书篇幅等问题，格式问题支持一键修复。",
+  },
+  {
+    ensureView: "skills",
+    sidebar: true,
+    target: () => "#open-glossary",
+    title: "术语看不懂？",
+    body: "随时点这里查看术语说明，也可以重放这段导览。",
+  },
+];
+
+const tourState = { active: false, index: 0, prevFocus: null, timers: [] };
+let tourTargetEl = null;
+
+function clearTourTimers() {
+  for (const t of tourState.timers) clearTimeout(t);
+  tourState.timers = [];
+}
+function tourWait(ms) {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    tourState.timers.push(t);
+  });
+}
+
+function positionTour(target) {
+  if (!tourState.active) return;
+  if (target) tourTargetEl = target;
+  const el = target || tourTargetEl;
+  const spot = $("#tour-spotlight");
+  const bubble = $("#tour-bubble");
+  if (!el || !el.isConnected || !spot || !bubble) return;
+  const rect = el.getBoundingClientRect();
+  const pad = 6;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const sx = Math.max(4, rect.left - pad);
+  const sy = Math.max(4, rect.top - pad);
+  const sw = Math.min(vw - 8, rect.width + pad * 2);
+  const sh = Math.min(vh - 8, rect.height + pad * 2);
+  spot.style.left = `${Math.round(sx)}px`;
+  spot.style.top = `${Math.round(sy)}px`;
+  spot.style.width = `${Math.round(sw)}px`;
+  spot.style.height = `${Math.round(sh)}px`;
+  const bw = bubble.offsetWidth || 330;
+  const bh = bubble.offsetHeight || 150;
+  const gap = 14;
+  let left;
+  let top;
+  const sidebarLike = sx < vw * 0.35 && sx + sw + gap + bw <= vw - 8;
+  if (sidebarLike) {
+    left = sx + sw + gap;
+    top = Math.min(Math.max(8, sy), vh - bh - 8);
+  } else {
+    left = Math.max(8, Math.min(vw - bw - 8, rect.left + rect.width / 2 - bw / 2));
+    if (sy + sh + gap + bh <= vh - 8) top = sy + sh + gap;
+    else if (sy - gap - bh >= 8) top = sy - gap - bh;
+    else top = Math.max(8, Math.min(vh - bh - 8, sy + sh + gap));
+  }
+  bubble.style.left = `${Math.round(left)}px`;
+  bubble.style.top = `${Math.round(top)}px`;
+}
+
+let tourRepositionRaf = 0;
+function onTourViewportChange() {
+  if (!tourState.active || tourRepositionRaf) return;
+  tourRepositionRaf = requestAnimationFrame(() => {
+    tourRepositionRaf = 0;
+    positionTour();
+  });
+}
+
+async function showTourStep(index) {
+  if (!tourState.active) return;
+  if (index < 0) index = 0;
+  if (index >= TOUR_STEPS.length) {
+    endTour(true);
+    return;
+  }
+  tourState.index = index;
+  const step = TOUR_STEPS[index];
+  hideTooltip();
+  if (step.ensureView && state.view !== step.ensureView) {
+    switchView(step.ensureView);
+    await tourWait(120);
+  }
+  if (!tourState.active) return;
+  if (isMobileLayout()) {
+    const sidebarOpen = Boolean($("#arc-sidebar")?.classList.contains("is-mobile-open"));
+    if (step.sidebar && !sidebarOpen) {
+      openMobileMenu();
+      await tourWait(280);
+    } else if (!step.sidebar && sidebarOpen) {
+      closeMobileMenu();
+      await tourWait(180);
+    }
+  }
+  if (!tourState.active) return;
+  let target = null;
+  try {
+    target = document.querySelector(step.target());
+  } catch {}
+  if (!target && step.fallback) target = document.querySelector(step.fallback());
+  if (!target) {
+    showTourStep(index + 1);
+    return;
+  }
+  const rect = target.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) {
+    showTourStep(index + 1);
+    return;
+  }
+  const inView =
+    rect.top >= 8 && rect.bottom <= window.innerHeight - 8 && rect.left >= 0 && rect.right <= window.innerWidth;
+  if (!inView) {
+    target.scrollIntoView({
+      block: "center",
+      inline: "nearest",
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
+    await tourWait(prefersReducedMotion() ? 40 : 320);
+    if (!tourState.active) return;
+  }
+  $("#tour-progress").textContent = `第 ${index + 1} / ${TOUR_STEPS.length} 步`;
+  $("#tour-title").textContent = step.title;
+  $("#tour-body").textContent = step.body;
+  $("#tour-prev").hidden = index === 0;
+  $("#tour-next").textContent = index === TOUR_STEPS.length - 1 ? "完成" : "下一步";
+  positionTour(target);
+  const bubble = $("#tour-bubble");
+  requestAnimationFrame(() => {
+    if (tourState.active) bubble?.focus({ preventScroll: true });
+  });
+}
+
+function startTour() {
+  if (tourState.active) return;
+  hideTooltip();
+  closeViewMenu();
+  const layer = $("#tour-layer");
+  if (!layer) return;
+  document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  tourState.active = true;
+  tourState.index = 0;
+  tourState.prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  tourTargetEl = null;
+  layer.hidden = false;
+  const shell = $("#arc-shell");
+  if (shell) shell.inert = true;
+  window.addEventListener("resize", onTourViewportChange);
+  window.addEventListener("scroll", onTourViewportChange, true);
+  showTourStep(0);
+}
+
+function endTour(completed = false) {
+  if (!tourState.active) return;
+  tourState.active = false;
+  clearTourTimers();
+  const layer = $("#tour-layer");
+  if (layer) layer.hidden = true;
+  const shell = $("#arc-shell");
+  if (shell) shell.inert = false;
+  window.removeEventListener("resize", onTourViewportChange);
+  window.removeEventListener("scroll", onTourViewportChange, true);
+  if (isMobileLayout()) closeMobileMenu();
+  const prev = tourState.prevFocus;
+  tourState.prevFocus = null;
+  if (completed) showToast("导览完成 — 随时可在左侧「?」里重看");
+  if (prev && prev.isConnected) {
+    try {
+      prev.focus({ preventScroll: true });
+    } catch {}
+  }
+}
+
+$("#guide-welcome-dialog")?.addEventListener("close", markGuideWelcomeSeen);
+$("#guide-welcome-skip")?.addEventListener("click", () => $("#guide-welcome-dialog")?.close());
+$("#guide-welcome-start")?.addEventListener("click", () => {
+  const dlg = $("#guide-welcome-dialog");
+  if (dlg?.open) dlg.close();
+  startTour();
+});
+$("#tour-next")?.addEventListener("click", () => {
+  if (tourState.index >= TOUR_STEPS.length - 1) endTour(true);
+  else showTourStep(tourState.index + 1);
+});
+$("#tour-prev")?.addEventListener("click", () => showTourStep(tourState.index - 1));
+$("#tour-skip")?.addEventListener("click", () => endTour(false));
+document.addEventListener("keydown", (e) => {
+  if (!tourState.active) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    endTour(false);
+  } else if (e.key === "ArrowRight") {
+    e.preventDefault();
+    if (tourState.index >= TOUR_STEPS.length - 1) endTour(true);
+    else showTourStep(tourState.index + 1);
+  } else if (e.key === "ArrowLeft") {
+    e.preventDefault();
+    showTourStep(tourState.index - 1);
+  }
+});
+$("#glossary-replay-guide")?.addEventListener("click", () => {
+  const dlg = $("#glossary-dialog");
+  if (dlg?.open) dlg.close();
+  startTour();
+});
+
 initPersistedAppearance();
 syncRouteHash("replace");
 loadScan()
   .then(() => {
     syncRouteHash("replace");
     switchView(state.view, { skipHash: true });
+    requestAnimationFrame(() => maybeShowGuideWelcome());
   })
   .catch((err) => {
     if (!state.report) renderInitialLoadError(err);

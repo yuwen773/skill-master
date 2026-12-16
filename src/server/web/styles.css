@@ -3264,6 +3264,109 @@ dialog.modal,
 }
 
 /* ============================================================
+   FIRST-RUN WELCOME, SPOTLIGHT TOUR & JARGON TOOLTIP
+   ============================================================ */
+.guide-welcome { width: min(520px, 94vw); }
+.guide-welcome-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.guide-welcome-head h3 { margin: 0 0 2px; }
+.guide-welcome-stats { margin: 0; font-size: 12px; color: var(--muted); }
+.guide-welcome-points {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.guide-welcome-points li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  background: var(--canvas-subtle);
+  border: 1px solid var(--canvas-border);
+}
+.guide-welcome-points strong { font-size: 12.5px; }
+.guide-welcome-points span { color: var(--muted); font-size: 12px; }
+.tour-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+}
+.tour-spotlight {
+  position: fixed;
+  border-radius: var(--r-md);
+  box-shadow:
+    0 0 0 9999px rgba(10, 14, 26, 0.58),
+    0 0 0 1px rgba(255, 255, 255, 0.55),
+    0 0 0 4px rgba(79, 70, 229, 0.35);
+  pointer-events: none;
+  transition:
+    top var(--dur-base) var(--ease-standard),
+    left var(--dur-base) var(--ease-standard),
+    width var(--dur-base) var(--ease-standard),
+    height var(--dur-base) var(--ease-standard);
+}
+.tour-bubble {
+  position: fixed;
+  z-index: 301;
+  width: min(330px, calc(100vw - 24px));
+  padding: 14px 16px;
+  border-radius: var(--r-lg);
+  background: var(--glass-sheen), var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-highlight), var(--glass-shadow);
+  -webkit-backdrop-filter: blur(24px) saturate(1.65);
+  backdrop-filter: blur(24px) saturate(1.65);
+  color: var(--ink);
+}
+.tour-bubble:focus { outline: none; }
+.tour-progress {
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.tour-bubble h4 { margin: 0 0 6px; font-size: 15px; letter-spacing: -0.01em; }
+.tour-bubble p { margin: 0 0 12px; font-size: 13px; line-height: 1.6; color: var(--ink-2); }
+.tour-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tour-nav { display: flex; gap: 6px; }
+.tour-skip { font-size: 12px; color: var(--muted); }
+.tour-skip:hover { color: var(--ink); }
+.sm-tooltip {
+  position: fixed;
+  z-index: 400;
+  max-width: 260px;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  background: var(--glass-sheen), var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-highlight), 0 8px 24px rgba(15, 23, 42, 0.18);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  backdrop-filter: blur(18px) saturate(1.5);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  pointer-events: none;
+}
+@media (max-width: 640px) {
+  .tour-bubble { padding: 12px 14px; }
+}
+
+/* ============================================================
    ACCESSIBILITY: REDUCED TRANSPARENCY & REDUCED MOTION
    ============================================================ */
 @media (prefers-reduced-transparency: reduce) {
@@ -3274,6 +3377,8 @@ dialog.modal,
   .cmd-box,
   dialog.modal,
   .view-menu-panel,
+  .tour-bubble,
+  .sm-tooltip,
   .mobile-topbar,
   .batch-dock,
   .toast,
@@ -3293,7 +3398,9 @@ dialog.modal,
   .peek-card,
   .cmd-box,
   dialog.modal,
-  .view-menu-panel {
+  .view-menu-panel,
+  .tour-bubble,
+  .sm-tooltip {
     background: var(--modal-bg);
   }
   .batch-dock, .toast {
