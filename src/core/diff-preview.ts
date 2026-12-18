@@ -3,6 +3,8 @@ import path from "node:path";
 import type {
   FileDiffEntry,
   IncrementalRiskFinding,
+  StructuredDiffEntry,
+  StructuredDiffLine,
   UnifiedSkill,
   UpdateChannel,
   UpdateDiffPreview,
@@ -57,13 +59,21 @@ interface DiffOp {
   newNum?: number;
 }
 
+function splitDiffText(text: string): string[] {
+  if (text === "") return [];
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  // A trailing newline terminates the last line; it does not create an extra line.
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
 /**
  * Pure zero-dependency line diff (exact LCS for files up to 1,200 lines;
  * graceful linear fallback for huge files so preview stays fast).
  */
 export function diffLines(oldText: string, newText: string): DiffOp[] {
-  const a = oldText === "" ? [] : oldText.replace(/\r\n/g, "\n").split("\n");
-  const b = newText === "" ? [] : newText.replace(/\r\n/g, "\n").split("\n");
+  const a = splitDiffText(oldText);
+  const b = splitDiffText(newText);
 
   if (a.length === 0) {
     return b.map((line, idx) => ({ type: "add", line, newNum: idx + 1 }));
@@ -214,6 +224,79 @@ export function buildUnifiedHunks(
   }
 
   return { hunks, addedLines, removedLines, truncated };
+}
+
+export interface StructuredDiffResult {
+  lines: StructuredDiffEntry[];
+  truncated: boolean;
+  totalLineCount: number;
+}
+
+const MAX_STRUCTURED_DIFF_ENTRIES = 4000;
+const LARGE_FILE_CONTEXT_LINES = 4;
+const LARGE_FILE_GAP_MIN_LINES = 8;
+
+function toStructuredLine(op: DiffOp): StructuredDiffLine {
+  const out: StructuredDiffLine = { type: op.type, text: op.line };
+  if (op.oldNum !== undefined) out.oldNum = op.oldNum;
+  if (op.newNum !== undefined) out.newNum = op.newNum;
+  return out;
+}
+
+/**
+ * Builds line-numbered diff entries for the split diff viewer. Normal files get
+ * every line; very large files keep change regions with context and collapse
+ * long unchanged runs into gap markers so the actual changes stay reachable.
+ */
+export function buildStructuredDiffLines(ops: DiffOp[]): StructuredDiffResult {
+  if (ops.length <= MAX_STRUCTURED_DIFF_ENTRIES) {
+    return {
+      lines: ops.map(toStructuredLine),
+      truncated: false,
+      totalLineCount: ops.length,
+    };
+  }
+
+  const keep = new Uint8Array(ops.length);
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i].type === "eq") continue;
+    const lo = Math.max(0, i - LARGE_FILE_CONTEXT_LINES);
+    const hi = Math.min(ops.length - 1, i + LARGE_FILE_CONTEXT_LINES);
+    for (let k = lo; k <= hi; k++) keep[k] = 1;
+  }
+
+  const lines: StructuredDiffEntry[] = [];
+  let i = 0;
+  while (i < ops.length) {
+    if (keep[i]) {
+      lines.push(toStructuredLine(ops[i]));
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < ops.length && !keep[j]) j++;
+    const count = j - i;
+    if (count >= LARGE_FILE_GAP_MIN_LINES) {
+      const run = ops.slice(i, j);
+      lines.push({
+        type: "gap",
+        oldStart: ops[i].oldNum ?? 0,
+        oldCount: run.filter((o) => o.type !== "add").length,
+        newStart: ops[i].newNum ?? 0,
+        newCount: run.filter((o) => o.type !== "del").length,
+      });
+    } else {
+      for (let k = i; k < j; k++) lines.push(toStructuredLine(ops[k]));
+    }
+    i = j;
+  }
+
+  let truncated = false;
+  if (lines.length > MAX_STRUCTURED_DIFF_ENTRIES) {
+    lines.length = MAX_STRUCTURED_DIFF_ENTRIES;
+    truncated = true;
+  }
+  return { lines, truncated, totalLineCount: ops.length };
 }
 
 interface AddedLineRecord {
@@ -417,6 +500,7 @@ export function buildUpdateDiffFromMaps(
           }
         }
         const { hunks, addedLines, removedLines, truncated } = buildUnifiedHunks(ops);
+        const structured = buildStructuredDiffLines(ops);
         files.push({
           path: rel,
           status: "added",
@@ -426,6 +510,9 @@ export function buildUpdateDiffFromMaps(
           removedLines,
           hunks,
           truncated,
+          lines: structured.lines,
+          linesTruncated: structured.truncated,
+          totalLineCount: structured.totalLineCount,
         });
       }
       continue;
@@ -433,16 +520,34 @@ export function buildUpdateDiffFromMaps(
 
     if (localBuf && !remoteBuf) {
       const binary = isBinaryBuffer(localBuf);
-      const removedLines = binary ? 0 : localBuf.toString("utf8").replace(/\r\n/g, "\n").split("\n").length;
-      files.push({
-        path: rel,
-        status: "removed",
-        isScript,
-        isBinary: binary,
-        addedLines: 0,
-        removedLines,
-        hunks: [binary ? "@@ 上游已移除二进制文件 @@" : `@@ 上游已移除该文件（本地原 ${removedLines} 行） @@`],
-      });
+      if (binary) {
+        files.push({
+          path: rel,
+          status: "removed",
+          isScript,
+          isBinary: true,
+          addedLines: 0,
+          removedLines: 0,
+          hunks: ["@@ 上游已移除二进制文件 @@"],
+        });
+      } else {
+        const localText = localBuf.toString("utf8");
+        const ops = diffLines(localText, "");
+        const removedLines = ops.length;
+        const structured = buildStructuredDiffLines(ops);
+        files.push({
+          path: rel,
+          status: "removed",
+          isScript,
+          isBinary: false,
+          addedLines: 0,
+          removedLines,
+          hunks: [`@@ 上游已移除该文件（本地原 ${removedLines} 行） @@`],
+          lines: structured.lines,
+          linesTruncated: structured.truncated,
+          totalLineCount: structured.totalLineCount,
+        });
+      }
       continue;
     }
 
@@ -496,6 +601,7 @@ export function buildUpdateDiffFromMaps(
         }
       }
       const { hunks, addedLines, removedLines, truncated } = buildUnifiedHunks(ops);
+      const structured = buildStructuredDiffLines(ops);
       files.push({
         path: rel,
         status: "modified",
@@ -505,6 +611,9 @@ export function buildUpdateDiffFromMaps(
         removedLines,
         hunks,
         truncated,
+        lines: structured.lines,
+        linesTruncated: structured.truncated,
+        totalLineCount: structured.totalLineCount,
       });
     }
   }

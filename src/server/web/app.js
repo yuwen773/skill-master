@@ -247,6 +247,11 @@ function safeUrl(raw) {
   }
 }
 
+/** Escape a filesystem path and insert <wbr> after separators so long paths wrap between segments. */
+function breakablePathHtml(p) {
+  return esc(p).replace(/([\\/_-])/g, "$1<wbr>");
+}
+
 const TELEMETRY_AGENT_IDS = new Set(["claude", "codex", "agents"]);
 
 function isTelemetryAgent(agentId) {
@@ -583,8 +588,8 @@ function setArcTheme(themeName, persist = true, animate = true) {
   document.documentElement.dataset.theme = next;
   const themeColorMeta = $("#meta-theme-color");
   if (themeColorMeta) {
-    const pageBgs = { mist: "#e9ecf1", periwinkle: "#dde3f6", sunset: "#f2d5c9", glacier: "#d8ecf3", midnight: "#14161f", ember: "#121217" };
-    themeColorMeta.setAttribute("content", pageBgs[next] || pageBgs.mist);
+    const pageBg = getComputedStyle(document.documentElement).getPropertyValue("--page-bg").trim();
+    if (pageBg) themeColorMeta.setAttribute("content", pageBg);
   }
   document.querySelectorAll("#theme-dots .space-dot-btn").forEach((b) => {
     const isActive = b.dataset.theme === next;
@@ -1680,12 +1685,15 @@ function renderHeatmapView() {
   }
   loadEl.hidden = true;
 
-  if (!tel || !Array.isArray(tel.daily) || tel.daily.length === 0) {
+  const hasHits = Boolean(tel && typeof tel.totalHits === "number" && tel.totalHits > 0);
+  if (!tel || !Array.isArray(tel.daily) || tel.daily.length === 0 || !hasHits) {
     emptyEl.hidden = false;
     dashEl.hidden = true;
     emptyEl.innerHTML = state.telemetryError
       ? `扫描近 30 天本机会话日志失败：${esc(state.telemetryError)}<div style="margin-top:12px"><button type="button" class="btn btn-primary btn-sm" data-retry-telemetry="1">重试扫描</button></div>`
-      : "近 30 天暂未在本机会话日志中发现技能调用记录。";
+      : (state.report?.skills?.length ?? 0) === 0
+        ? "近 30 天还没有技能调用记录 — 先在「安装技能」添加或到技能库启用技能，使用后这里会自动统计。"
+        : "近 30 天还没有技能调用记录 — 正常使用 AI 工具后，这里会自动统计。";
     return;
   }
   emptyEl.hidden = true;
@@ -1698,8 +1706,9 @@ function renderHeatmapView() {
 
   setCounterText($("#hm-total-hits"), tel.totalHits ?? 0);
   $("#hm-updated-at").textContent = `更新于 ${formatSnapTime(tel.updatedAt)}`;
-  setCounterText($("#hm-util-rate"), `${utilPct}%`);
-  $("#hm-util-sub").textContent = `${usedActive.length} / ${activeSkills.length} 个已启用技能有调用`;
+  setCounterText($("#hm-util-rate"), activeSkills.length > 0 ? `${utilPct}%` : "—");
+  $("#hm-util-sub").textContent =
+    activeSkills.length > 0 ? `${usedActive.length} / ${activeSkills.length} 个已启用技能有调用` : "暂无已启用技能";
   setCounterText($("#hm-cold-count"), coldActive.length);
 
   // Agent share stacked bar
@@ -1807,7 +1816,11 @@ function renderHeatmapView() {
   if (coldViewBtn) coldViewBtn.hidden = coldActive.length === 0;
   const coldEl = $("#hm-cold-list");
   if (coldActive.length === 0) {
-    coldEl.innerHTML = `<div class="list-meta">所有已启用技能在近 30 天内都有实际使用，没有吃灰项。</div>`;
+    coldEl.innerHTML = `<div class="list-meta">${
+      activeSkills.length === 0
+        ? "当前没有已启用的技能，先在技能库启用或安装技能。"
+        : "所有已启用技能在近 30 天内都有实际使用，没有吃灰项。"
+    }</div>`;
   } else {
     coldEl.innerHTML = coldActive
       .sort((a, b) => a.name.localeCompare(b.name))
@@ -2093,9 +2106,15 @@ function renderUpdatesView() {
   loadEl.hidden = true;
 
   if (state.updates.length === 0) {
+    const hasSkills = (state.report?.skills?.length ?? 0) > 0;
+    const emptyMsg = !hasSkills
+      ? "技能库里还没有技能 — 去「安装技能」添加后即可检查更新。"
+      : state.updatesCheckedAt
+        ? "当前没有需要检查更新的技能。"
+        : "还没有检查过更新 — 点右上角「检查更新」看看有没有新版。";
     listEl.innerHTML = state.updatesError
       ? `<div class="empty-state">检查远端版本失败：${esc(state.updatesError)}<div style="margin-top:12px"><button type="button" class="btn btn-primary btn-sm" data-run-check-updates="1">重试检查</button></div></div>`
-      : `<div class="empty-state">还没有检查过更新 — 点右上角「检查更新」看看有没有新版。</div>`;
+      : `<div class="empty-state">${emptyMsg}</div>`;
     renderSnapshotsSection();
     return;
   }
@@ -2181,8 +2200,8 @@ function renderUpdatesView() {
                   ? `<span class="pill tool-on">整套 ${items.length} 个均最新</span>`
                   : `<span class="pill tool-on">已最新 ${scopedLatest}/${items.length}</span>`;
 
-      const relLink = rep.releaseUrl
-        ? ` · <a href="${esc(safeUrl(rep.releaseUrl))}" target="_blank" rel="noreferrer" class="btn-link">Release ↗</a>`
+      const releaseLink = rep.releaseUrl
+        ? `<a href="${esc(safeUrl(rep.releaseUrl))}" target="_blank" rel="noreferrer" class="btn-link" aria-label="查看 ${esc(repo)} 的 Release 详情">Release ↗</a>`
         : "";
       const dateStr = rep.remoteCommitDate ? ` · ${rep.remoteCommitDate.slice(0, 10)}` : "";
       const nMod = scopedItems.filter((x) => x.status === "local-modified").length;
@@ -2244,10 +2263,11 @@ function renderUpdatesView() {
                   ${trackBadge}
                   ${verBadge}
                 </div>
-                <div class="suite-sub">同仓库套件已聚合${dateStr}${relLink}${memberSummary} · 点击展开单个成员</div>
+                <div class="suite-sub">同仓库套件已聚合${dateStr}${memberSummary} · 点击展开单个成员</div>
               </div>
             </button>
             <div class="suite-head-right">
+              ${releaseLink}
               <button type="button" class="btn-link" data-switch-suite-channel="1" data-suite-repo="${esc(repo)}" data-next-channel="${allMain ? "stable" : "main"}" aria-label="将整套 ${esc(repo)} 切换到${allMain ? "正式版 (Release)" : "主干 (main)"}频道">${allMain ? "切到正式版 (Release)" : "切到主干 (main)"}</button>
               ${scopedAvail.length > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-update-suite="1" data-suite-repo="${esc(repo)}" data-suite-ver="${esc(rep.remoteVersion ?? "最新版")}">升级整套 (${scopedAvail.length})</button>` : ""}
             </div>
@@ -2362,7 +2382,8 @@ function renderDoctorView() {
 
   const defsEl = $("#defects-list");
   if (defs.length === 0) {
-    defsEl.innerHTML = `<div class="item-card"><div class="item-card-body"><div class="item-card-title">${ICON_CHECK_CIRCLE}<span>当前分类无体检异常</span></div><p class="item-card-sub">已启用的技能在该维度下全部表现健康。</p></div></div>`;
+    const hasSkills = (state.report?.skills?.length ?? 0) > 0;
+    defsEl.innerHTML = `<div class="item-card"><div class="item-card-body"><div class="item-card-title">${ICON_CHECK_CIRCLE}<span>${hasSkills ? "当前分类无体检异常" : "还没有可体检的技能"}</span></div><p class="item-card-sub">${hasSkills ? "已启用的技能在该维度下全部表现健康。" : "先在技能库启用或安装技能，再回来查看体检结果。"}</p></div></div>`;
   } else {
     defsEl.innerHTML = defs
       .map((d) => {
@@ -2559,7 +2580,7 @@ async function openDrawer(skillName) {
           <div class="agent-switch-row">
             <div>
               <div class="agent-switch-name">${esc(getAgentMeta(agent).label)}</div>
-              <div class="agent-switch-path">${esc(inst.isLink ? "Junction → " + (inst.linkTarget ?? "") : inst.path)}</div>
+              <div class="agent-switch-path">${breakablePathHtml(inst.isLink ? "Junction → " + (inst.linkTarget ?? "") : inst.path)}</div>
             </div>
             <label class="switch-wrap">
               <span class="switch-state ${isOn ? "on" : ""}">${isOn ? "已启用" : "已暂存"}</span>
@@ -2634,11 +2655,12 @@ async function openDrawer(skillName) {
         .slice(0, 6)
         .map((s) => {
           const ver = s.fromVersion ? `${s.fromVersion}${s.toVersion ? " → " + s.toVersion : ""}` : s.reason;
+          const copyPill = s.copyLabel ? ` <span class="pill">${esc(s.copyLabel)}</span>` : "";
           return `
             <div class="snap-mini-row">
               <div>
-                <strong>${esc(ver)}</strong>
-                <div style="color:var(--muted);font-size:11px">${esc(formatSnapTime(s.createdAt))} · ${s.fileCount} 文件</div>
+                <strong>${esc(ver)}</strong>${copyPill}
+                <div style="color:var(--muted);font-size:12px">${esc(formatSnapTime(s.createdAt))} · ${s.fileCount} 文件</div>
               </div>
               <button type="button" class="btn btn-secondary btn-sm" data-rollback-snap="${esc(s.id)}" data-rollback-skill="${esc(s.skill)}">回滚</button>
             </div>
@@ -2777,7 +2799,7 @@ async function openSyncDialog(skillName) {
             <input type="checkbox" name="sync-target" value="${esc(a)}" />
             <div>
               <div class="sync-option-title">${esc(getAgentMeta(a).label)}</div>
-              <div class="sync-option-meta">${esc(syncAgentDir(a))}</div>
+              <div class="sync-option-meta">${breakablePathHtml(syncAgentDir(a))}</div>
             </div>
           </label>`
             )
@@ -3880,17 +3902,677 @@ async function confirmBatchDiscoverBind() {
 /* ============================================================
    PHASE 2: DIFF PREVIEW & ROLLBACK
    ============================================================ */
-const diffPreviewState = { skill: null, force: false, reqSeq: 0, needsRiskAck: false };
+const diffPreviewState = {
+  skill: null,
+  force: false,
+  reqSeq: 0,
+  needsRiskAck: false,
+  preview: null,
+  selectedFile: null,
+  viewMode: "split",
+  expandedGaps: new Set(),
+};
+
+const DIFF_STATUS_META = {
+  added: { label: "新增", dot: "is-added" },
+  modified: { label: "修改", dot: "is-modified" },
+  removed: { label: "移除", dot: "is-removed" },
+};
+
+const DIFF_RISK_CATEGORY_LABELS = {
+  "new-script-file": "新增脚本",
+  "shell-pipe-exec": "远程管道执行",
+  "credential-path": "敏感凭据路径",
+  "obfuscation": "混淆载荷",
+  "prompt-injection": "提示词注入",
+  "external-network": "外部网络访问",
+};
+
+const DIFF_RISK_SEVERITY_RANK = { HIGH: 0, MEDIUM: 1, INFO: 2 };
+const DIFF_EQ_FOLD_MIN = 5; // runs of 5+ unchanged lines fold into an expandable row
+const ICON_DIFF_WARN = `<span class="diff-verdict-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.5 19.5h19L12 3Z"/><path d="M12 9v5"/><path d="M12 17.5h.01"/></svg></span>`;
+
+function diffSeverityClass(sev) {
+  return sev === "HIGH" ? "risk-high" : sev === "MEDIUM" ? "risk-medium" : "risk-info";
+}
+
+function diffSeverityRank(sev) {
+  return DIFF_RISK_SEVERITY_RANK[sev] ?? 9;
+}
+
+function getDiffChangedFiles(preview) {
+  return (preview?.files || []).filter((f) => f.status !== "unchanged");
+}
+
+function getDiffFileRisks(preview, filePath) {
+  return (preview?.risks || []).filter((r) => r.file === filePath);
+}
+
+function diffRiskLevelForFile(risks) {
+  if (!risks || risks.length === 0) return "";
+  let best = risks[0];
+  for (const r of risks) {
+    if (diffSeverityRank(r.severity) < diffSeverityRank(best.severity)) best = r;
+  }
+  return diffSeverityClass(best.severity);
+}
+
+function isNarrowDiffViewport() {
+  return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 760px)").matches;
+}
+
+function pickDefaultDiffFile(preview) {
+  const changed = getDiffChangedFiles(preview);
+  if (!changed.length) return null;
+  const risks = preview.risks || [];
+  let bestPath = null;
+  let bestRank = Infinity;
+  for (const f of changed) {
+    for (const r of risks) {
+      if (r.file !== f.path) continue;
+      const rank = diffSeverityRank(r.severity);
+      if (rank < bestRank) {
+        bestRank = rank;
+        bestPath = f.path;
+      }
+    }
+  }
+  return bestPath || changed[0].path;
+}
+
+function diffPathParts(p) {
+  const idx = p.lastIndexOf("/");
+  return idx >= 0 ? { dir: p.slice(0, idx + 1), name: p.slice(idx + 1) } : { dir: "", name: p };
+}
+
+function diffPathTextHtml(text) {
+  // Allow line breaks after path separators/underscores/dots instead of mid-word.
+  return esc(text).replace(/([\/_.-])/g, "$1<wbr>");
+}
+
+function announceDiffStatus(message) {
+  const el = $("#diff-sr-status");
+  if (!el) return;
+  el.textContent = "";
+  requestAnimationFrame(() => {
+    el.textContent = message;
+  });
+}
+
+function diffRiskAnnouncement(p) {
+  const high = p.summary?.riskHigh ?? 0;
+  const medium = p.summary?.riskMedium ?? 0;
+  const info = p.summary?.riskInfo ?? 0;
+  if (high > 0) return `发现 ${high} 项高风险${medium + info > 0 ? `，另有 ${medium + info} 项提示` : ""}`;
+  if (medium > 0) return `${medium} 项风险需留意${info > 0 ? `，另有 ${info} 项提示` : ""}`;
+  if (info > 0) return `${info} 项提示`;
+  return "增量风险审计通过";
+}
+
+function announceDiffFile(path) {
+  const preview = diffPreviewState.preview;
+  if (!preview) return;
+  const file = getDiffChangedFiles(preview).find((f) => f.path === path);
+  if (!file) return;
+  const meta = DIFF_STATUS_META[file.status] ?? { label: file.status };
+  const risks = getDiffFileRisks(preview, path);
+  const riskNote = risks.length ? `，${risks.length} 项风险提示` : "";
+  announceDiffStatus(
+    `已显示 ${file.path}，${meta.label}，新增 ${file.addedLines} 行，删除 ${file.removedLines} 行${riskNote}`
+  );
+}
+
+function linkifyReleaseNotes(text) {
+  const raw = String(text ?? "");
+  const urlRe = /https?:\/\/[^\s<>"']+/g;
+  let out = "";
+  let last = 0;
+  for (const m of raw.matchAll(urlRe)) {
+    const idx = m.index ?? 0;
+    out += esc(raw.slice(last, idx));
+    const url = m[0];
+    const safe = safeUrl(url);
+    out += safe !== "#" ? `<a href="${esc(safe)}" target="_blank" rel="noreferrer">${esc(url)}</a>` : esc(url);
+    last = idx + url.length;
+  }
+  out += esc(raw.slice(last));
+  return out;
+}
+
+function renderDiffHeader(p) {
+  const verJump = p.remoteVersion
+    ? `${p.localVersion ? p.localVersion + " → " : ""}${p.remoteVersion}`
+    : p.remoteCommitSha;
+  $("#diff-sub-badges").innerHTML = `
+    <span class="pill" style="font-family:var(--font-mono)">${esc(p.repo)}${p.subpath ? "/" + esc(p.subpath) : ""}</span>
+    <span class="pill trigger-auto">${p.trackUsed === "release" ? "Release 正式版" : "main 分支"}</span>
+    <span class="pill" style="font-family:var(--font-mono)">${esc(verJump)}</span>
+    ${p.releaseUrl ? `<a href="${esc(safeUrl(p.releaseUrl))}" target="_blank" rel="noreferrer" class="btn-link">Release ↗</a>` : ""}
+  `;
+}
+
+function renderDiffVerdict(p) {
+  const s = p.summary || {};
+  const high = s.riskHigh ?? 0;
+  const medium = s.riskMedium ?? 0;
+  const info = s.riskInfo ?? 0;
+  let cls = "is-ok";
+  let icon = ICON_CHECK_CIRCLE;
+  let label = "增量风险审计通过";
+  if (high > 0) {
+    cls = "is-danger";
+    icon = ICON_DIFF_WARN;
+    label = `风险审计：${high} 项高风险${medium + info > 0 ? ` · ${medium + info} 项其他提示` : ""}`;
+  } else if (medium > 0) {
+    cls = "is-warn";
+    icon = ICON_DIFF_WARN;
+    label = `风险审计：${medium} 项需留意${info > 0 ? ` · ${info} 项提示` : ""}`;
+  } else if (info > 0) {
+    cls = "is-warn";
+    icon = ICON_DIFF_WARN;
+    label = `风险审计：${info} 项提示`;
+  }
+  const parts = [`<span class="diff-verdict-main">${icon}<span>${esc(label)}</span></span>`];
+  parts.push(`<span class="diff-verdict-stat">${s.added ?? 0} 新增 · ${s.modified ?? 0} 修改 · ${s.removed ?? 0} 移除</span>`);
+  parts.push(
+    `<span class="diff-verdict-stat"><span class="add">+${s.totalAddedLines ?? 0}</span> <span class="del">-${s.totalRemovedLines ?? 0}</span> 行</span>`
+  );
+  if ((s.newScriptsCount ?? 0) > 0) {
+    parts.push(`<span class="diff-verdict-stat diff-verdict-warn">新增 ${s.newScriptsCount} 个脚本</span>`);
+  }
+  if (p.remoteCommitDate) {
+    parts.push(`<span class="diff-verdict-stat diff-verdict-meta">上游提交 ${esc(String(p.remoteCommitDate).slice(0, 10))}</span>`);
+  }
+  if (typeof p.staleDays === "number" && p.staleDays >= 180) {
+    parts.push(`<span class="diff-verdict-stat diff-verdict-warn">已 ${p.staleDays} 天未更新</span>`);
+  }
+  if ((s.unchanged ?? 0) > 0) {
+    parts.push(`<span class="diff-verdict-stat diff-verdict-meta">${s.unchanged} 个未变更</span>`);
+  }
+  const el = $("#diff-verdict");
+  el.hidden = false;
+  el.className = `diff-verdict ${cls}`;
+  el.innerHTML = parts.join("");
+}
+
+function renderDiffLocalWarning(p) {
+  const el = $("#diff-local-warning");
+  if (p.localModified) {
+    el.hidden = false;
+    el.innerHTML = `<strong>检测到本地改动：</strong>左栏「本地当前」包含你本地的修改，右栏「升级后」为远端新版本；升级会先保存回滚快照，再覆盖本地文件。`;
+  } else {
+    el.hidden = true;
+    el.innerHTML = "";
+  }
+}
+
+function renderDiffNotes(p) {
+  const wrap = $("#diff-notes-wrap");
+  const body = $("#diff-release-notes");
+  const notes = p.releaseNotes && p.releaseNotes.trim();
+  if (notes) {
+    wrap.hidden = false;
+    wrap.open = false;
+    body.innerHTML = linkifyReleaseNotes(notes);
+  } else {
+    wrap.hidden = true;
+    wrap.open = false;
+    body.innerHTML = "";
+  }
+}
+
+function renderDiffSidebar(p) {
+  const changed = getDiffChangedFiles(p);
+  const listEl = $("#diff-file-list");
+  $("#diff-sidebar-count").textContent = `${changed.length} 个`;
+  if (!changed.length) {
+    listEl.innerHTML = `<div class="diff-sidebar-empty">没有改动的文件</div>`;
+  } else {
+    listEl.innerHTML = changed
+      .map((f) => {
+        const meta = DIFF_STATUS_META[f.status] ?? { label: f.status, dot: "" };
+        const parts = diffPathParts(f.path);
+        const fRisks = getDiffFileRisks(p, f.path);
+        const riskCls = diffRiskLevelForFile(fRisks);
+        const riskBadge = fRisks.length
+          ? `<span class="diff-risk-badge ${riskCls}" title="${esc(fRisks.map((r) => r.summary).join("；"))}">⚠ ${fRisks.length}</span>`
+          : "";
+        const active = f.path === diffPreviewState.selectedFile;
+        return `
+          <button type="button" class="diff-file-item ${active ? "is-active" : ""}" data-diff-file="${esc(f.path)}" aria-current="${active ? "true" : "false"}" title="${esc(f.path)}">
+            <span class="diff-file-dot ${meta.dot}" aria-hidden="true"></span>
+            <span class="diff-file-body">
+              <span class="diff-file-path">${parts.dir ? `<span class="dir">${diffPathTextHtml(parts.dir)}</span>` : ""}<span class="name">${diffPathTextHtml(parts.name)}</span></span>
+              <span class="diff-file-sub">
+                <span>${esc(meta.label)}</span>
+                ${f.addedLines > 0 ? `<span class="add">+${f.addedLines}</span>` : ""}
+                ${f.removedLines > 0 ? `<span class="del">-${f.removedLines}</span>` : ""}
+                ${f.isScript ? `<span class="script-tag">脚本</span>` : ""}
+                ${f.isBinary ? `<span class="script-tag">二进制</span>` : ""}
+              </span>
+            </span>
+            ${riskBadge}
+          </button>`;
+      })
+      .join("");
+  }
+  const footParts = [];
+  if ((p.summary?.unchanged ?? 0) > 0) {
+    footParts.push(`另有 ${p.summary.unchanged} 个未变更文件未列出`);
+  }
+  for (const r of p.risks || []) {
+    if (changed.some((f) => f.path === r.file)) continue;
+    footParts.push(`<span class="diff-sidebar-global-risk ${diffSeverityClass(r.severity)}">⚠ ${esc(r.summary)}</span>`);
+  }
+  const footEl = $("#diff-sidebar-foot");
+  footEl.hidden = footParts.length === 0;
+  footEl.innerHTML = footParts.join("");
+}
+
+function renderDiffFileHead(file) {
+  const headEl = $("#diff-file-head");
+  if (!file) {
+    headEl.innerHTML = "";
+    return;
+  }
+  const meta = DIFF_STATUS_META[file.status] ?? { label: file.status };
+  const statusPillCls = file.status === "added" ? "tool-on" : file.status === "removed" ? "danger" : "";
+  const canSplit =
+    file.status === "modified" && !file.isBinary && Array.isArray(file.lines) && file.lines.length > 0;
+  const narrow = isNarrowDiffViewport();
+  const counts = [];
+  if (file.addedLines > 0) counts.push(`<span class="add">+${file.addedLines}</span>`);
+  if (file.removedLines > 0) counts.push(`<span class="del">-${file.removedLines}</span>`);
+  const toggle =
+    canSplit && !narrow
+      ? `<div class="diff-view-toggle" role="group" aria-label="差异视图模式">
+          <button type="button" data-diff-view="split" aria-pressed="${diffPreviewState.viewMode === "split"}">并排</button>
+          <button type="button" data-diff-view="unified" aria-pressed="${diffPreviewState.viewMode === "unified"}">统一</button>
+        </div>`
+      : "";
+  headEl.innerHTML = `
+    <span class="pill ${statusPillCls}">${esc(meta.label)}</span>
+    <span class="diff-file-head-path">${diffPathTextHtml(file.path)}</span>
+    ${counts.length ? `<span class="diff-file-head-counts">${counts.join(" ")}</span>` : ""}
+    ${file.isScript ? `<span class="pill warn">脚本</span>` : ""}
+    ${file.isBinary ? `<span class="pill">二进制</span>` : ""}
+    ${toggle}
+  `;
+}
+
+function renderDiffFileRisks(risks) {
+  const el = $("#diff-file-risks");
+  if (!risks || risks.length === 0) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = risks
+    .map((r) => {
+      const sevCls = diffSeverityClass(r.severity);
+      const cat = DIFF_RISK_CATEGORY_LABELS[r.category] ?? r.category;
+      const pillCls = r.severity === "HIGH" ? "danger" : r.severity === "MEDIUM" ? "warn" : "";
+      const loc = r.line ? `第 ${r.line} 行` : "整个文件";
+      const jumpText = r.line ? "定位 ↓" : "查看文件 ↑";
+      return `
+        <button type="button" class="diff-file-risk ${sevCls}" data-diff-jump-line="${r.line ?? ""}">
+          <span class="diff-file-risk-head">
+            <span class="pill ${pillCls}">${esc(r.severity)}</span>
+            <span class="diff-file-risk-cat">${esc(cat)}</span>
+            <span class="diff-file-risk-summary">${esc(r.summary)}</span>
+            <span class="diff-file-risk-loc">${loc}</span>
+            <span class="diff-risk-jump">${jumpText}</span>
+          </span>
+          <code class="diff-file-risk-code">${esc(r.snippet)}</code>
+        </button>`;
+    })
+    .join("");
+}
+
+function isHighSurrogateCode(code) {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogateCode(code) {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function diffWordBounds(a, b) {
+  const minLen = Math.min(a.length, b.length);
+  let p = 0;
+  while (p < minLen && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+  let s = 0;
+  while (s < minLen - p && a.charCodeAt(a.length - 1 - s) === b.charCodeAt(b.length - 1 - s)) s++;
+  if (p > 0 && isHighSurrogateCode(a.charCodeAt(p - 1))) p--;
+  if (s > 0 && isLowSurrogateCode(a.charCodeAt(a.length - s))) s--;
+  return { p, s };
+}
+
+function diffWordHtml(text, p, s, markClass) {
+  const end = text.length - s;
+  if (end <= p) return esc(text);
+  return `${esc(text.slice(0, p))}<mark class="${markClass}">${esc(text.slice(p, end))}</mark>${esc(text.slice(end))}`;
+}
+
+function buildDiffBlocks(file) {
+  const lines = Array.isArray(file.lines) ? file.lines : [];
+  const expanded = diffPreviewState.expandedGaps;
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    const cur = lines[i];
+    if (cur.type === "gap") {
+      blocks.push({ kind: "gap", count: cur.oldCount ?? cur.newCount ?? 0 });
+      i++;
+      continue;
+    }
+    if (cur.type === "eq") {
+      let j = i;
+      while (j < lines.length && lines[j].type === "eq") j++;
+      const count = j - i;
+      const start = cur.oldNum ?? cur.newNum ?? i + 1;
+      const key = `${file.path}:${start}`;
+      if (count >= DIFF_EQ_FOLD_MIN && !expanded.has(key)) {
+        blocks.push({ kind: "fold", count, key });
+      } else {
+        const rows = [];
+        for (let k = i; k < j; k++) rows.push({ old: lines[k], new: lines[k] });
+        blocks.push({ kind: "rows", rows });
+      }
+      i = j;
+      continue;
+    }
+    const dels = [];
+    const adds = [];
+    let j = i;
+    while (j < lines.length && (lines[j].type === "del" || lines[j].type === "add")) {
+      if (lines[j].type === "del") dels.push(lines[j]);
+      else adds.push(lines[j]);
+      j++;
+    }
+    const rows = [];
+    const n = Math.max(dels.length, adds.length);
+    for (let k = 0; k < n; k++) rows.push({ old: dels[k] ?? null, new: adds[k] ?? null });
+    blocks.push({ kind: "rows", rows, change: true });
+    i = j;
+  }
+  return blocks;
+}
+
+function buildDiffRiskLineMap(risks) {
+  const map = new Map();
+  for (const r of risks || []) {
+    if (!r.line) continue;
+    const prev = map.get(r.line);
+    if (!prev || diffSeverityRank(r.severity) < diffSeverityRank(prev)) map.set(r.line, r.severity);
+  }
+  return map;
+}
+
+function renderDiffNumCell(line, side, riskSev) {
+  const sideCls = side === "new" ? "is-new" : "";
+  if (!line) return `<span class="diff-num is-filler ${sideCls}" role="cell" aria-label="无"></span>`;
+  const num = side === "old" ? line.oldNum : line.newNum;
+  const typeCls = line.type === "add" ? "is-add" : line.type === "del" ? "is-del" : "is-eq";
+  const riskMark =
+    side !== "old" && riskSev
+      ? `<span class="diff-risk-mark ${diffSeverityClass(riskSev)}" aria-hidden="true" title="${esc(riskSev)} 风险">!</span>`
+      : "";
+  return `<span class="diff-num ${typeCls} ${sideCls}" role="cell"><span class="diff-num-val">${num ?? ""}</span>${riskMark}</span>`;
+}
+
+function renderDiffCodeCell(line, side, textHtml) {
+  const sideCls = side === "new" ? "is-new" : "";
+  if (!line) return `<span class="diff-cell is-filler ${sideCls}" role="cell" aria-label="无"></span>`;
+  const typeCls = line.type === "add" ? "is-add" : line.type === "del" ? "is-del" : "is-eq";
+  const sign = line.type === "add" ? "+" : line.type === "del" ? "-" : " ";
+  const srPrefix =
+    line.type === "add"
+      ? `<span class="sr-only">新增：</span>`
+      : line.type === "del"
+        ? `<span class="sr-only">删除：</span>`
+        : "";
+  const html = textHtml ?? esc(line.text);
+  return `<span class="diff-cell ${typeCls} ${sideCls}" role="cell"><span class="diff-sign" aria-hidden="true">${sign}</span>${srPrefix}<span class="diff-text">${html}</span></span>`;
+}
+
+function diffRowClasses(base, riskSev, isChange) {
+  return [base, isChange ? "is-change" : "", riskSev ? `is-risk-line ${diffSeverityClass(riskSev)}` : ""]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function renderDiffSplitRow(row, riskMap) {
+  const oldLine = row.old;
+  const newLine = row.new;
+  const paired = oldLine && newLine && oldLine.type === "del" && newLine.type === "add";
+  let oldHtml = null;
+  let newHtml = null;
+  if (paired) {
+    const { p, s } = diffWordBounds(oldLine.text, newLine.text);
+    oldHtml = diffWordHtml(oldLine.text, p, s, "diff-word-del");
+    newHtml = diffWordHtml(newLine.text, p, s, "diff-word-add");
+  }
+  const riskSev = newLine && newLine.newNum !== undefined ? riskMap.get(newLine.newNum) : undefined;
+  const isChange = (oldLine && oldLine.type === "del") || (newLine && newLine.type === "add");
+  const cls = diffRowClasses("diff-row", riskSev, isChange);
+  const lineAttr = newLine && newLine.newNum !== undefined ? ` data-new-line="${newLine.newNum}"` : "";
+  return `<div class="${cls}" role="row"${lineAttr}>${renderDiffNumCell(oldLine, "old", null)}${renderDiffCodeCell(oldLine, "old", oldHtml)}${renderDiffNumCell(newLine, "new", riskSev)}${renderDiffCodeCell(newLine, "new", newHtml)}</div>`;
+}
+
+function renderDiffUnifiedRow(oldLine, newLine, riskMap, oldHtml, newHtml) {
+  const line = newLine ?? oldLine;
+  if (!line) return "";
+  const riskSev = newLine && newLine.newNum !== undefined ? riskMap.get(newLine.newNum) : undefined;
+  const isChange = line.type === "del" || line.type === "add";
+  const cls = diffRowClasses("diff-row is-unified", riskSev, isChange);
+  const lineAttr = newLine && newLine.newNum !== undefined ? ` data-new-line="${newLine.newNum}"` : "";
+  const oldNum = renderDiffNumCell(oldLine, "old", null);
+  const newNum = renderDiffNumCell(newLine, "single", riskSev);
+  const cell = renderDiffCodeCell(line, "single", newLine ? newHtml : oldHtml);
+  return `<div class="${cls}" role="row"${lineAttr}>${oldNum}${newNum}${cell}</div>`;
+}
+
+function renderDiffUnifiedChangeBlock(rows, riskMap) {
+  const dels = rows.map((r) => r.old).filter(Boolean);
+  const adds = rows.map((r) => r.new).filter(Boolean);
+  let html = "";
+  for (let i = 0; i < dels.length; i++) {
+    const other = adds[i];
+    let htmlText = null;
+    if (other) {
+      const { p, s } = diffWordBounds(dels[i].text, other.text);
+      htmlText = diffWordHtml(dels[i].text, p, s, "diff-word-del");
+    }
+    html += renderDiffUnifiedRow(dels[i], null, riskMap, htmlText, null);
+  }
+  for (let i = 0; i < adds.length; i++) {
+    const other = dels[i];
+    let htmlText = null;
+    if (other) {
+      const { p, s } = diffWordBounds(other.text, adds[i].text);
+      htmlText = diffWordHtml(adds[i].text, p, s, "diff-word-add");
+    }
+    html += renderDiffUnifiedRow(null, adds[i], riskMap, null, htmlText);
+  }
+  return html;
+}
+
+function renderDiffSingleRows(rows, file, riskMap) {
+  const removed = file.status === "removed";
+  return rows
+    .map((row) => {
+      const line = removed ? row.old : row.new;
+      if (!line) return "";
+      const riskSev = !removed && line.newNum !== undefined ? riskMap.get(line.newNum) : undefined;
+      const isChange = line.type === "del" || line.type === "add";
+      const cls = diffRowClasses("diff-row is-single", riskSev, isChange);
+      const lineAttr = !removed && line.newNum !== undefined ? ` data-new-line="${line.newNum}"` : "";
+      const numSide = removed ? "old" : "single";
+      return `<div class="${cls}" role="row"${lineAttr}>${renderDiffNumCell(line, numSide, riskSev)}${renderDiffCodeCell(line, "single", null)}</div>`;
+    })
+    .join("");
+}
+
+function renderDiffFoldRow(block, cols) {
+  return `<div class="diff-fold-row" role="row"><div class="diff-fold-cell" role="cell" aria-colspan="${cols}"><button type="button" class="diff-fold" data-diff-expand="${esc(block.key)}" data-diff-expand-count="${block.count}">⋯ 展开 ${block.count} 行未变更 ⋯</button></div></div>`;
+}
+
+function renderDiffGapRow(block, cols) {
+  return `<div class="diff-fold-row" role="row"><div class="diff-fold-cell" role="cell" aria-colspan="${cols}"><div class="diff-fold is-locked">⋯ 已折叠 ${block.count} 行未变更（文件较大）⋯</div></div></div>`;
+}
+
+function renderDiffViewerHtml(file, risks) {
+  if (!file) return `<div class="empty-state">没有可显示的改动</div>`;
+  const hunkLines = file.hunks || [];
+  if (!Array.isArray(file.lines)) {
+    const first = hunkLines[0] || "";
+    if (file.isBinary || (hunkLines.length === 1 && first.startsWith("@@") && first.endsWith("@@"))) {
+      const msg = first.replace(/^@@\s*/, "").replace(/\s*@@$/, "");
+      return `<div class="diff-notice">${esc(msg || "二进制文件变更")}</div>`;
+    }
+    const legacyHtml = hunkLines
+      .map((line) => {
+        const cls = line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "";
+        return `<span class="diff-line ${cls}">${esc(line)}</span>`;
+      })
+      .join("");
+    return `<pre class="diff-code">${legacyHtml}</pre>`;
+  }
+
+  const riskMap = buildDiffRiskLineMap(risks);
+  const blocks = buildDiffBlocks(file);
+  const singleCol = file.status === "added" || file.status === "removed";
+  const useSplit = !singleCol && diffPreviewState.viewMode === "split" && !isNarrowDiffViewport();
+  const cols = singleCol ? 2 : useSplit ? 4 : 3;
+  let html = "";
+
+  if (singleCol) {
+    const label = file.status === "removed" ? "本地当前（升级后移除）" : "升级后（新增文件）";
+    const numLabel = file.status === "removed" ? "本地当前行号" : "升级后行号";
+    html += `<div class="diff-col-head diff-col-head-single" role="row"><span role="columnheader" aria-label="${numLabel}"></span><span role="columnheader">${label}</span></div>`;
+    for (const block of blocks) {
+      if (block.kind === "fold") html += renderDiffFoldRow(block, cols);
+      else if (block.kind === "gap") html += renderDiffGapRow(block, cols);
+      else html += renderDiffSingleRows(block.rows, file, riskMap);
+    }
+  } else if (useSplit) {
+    html += `<div class="diff-col-head" role="row"><span role="columnheader" aria-label="本地当前行号"></span><span role="columnheader">本地当前</span><span role="columnheader" aria-label="升级后行号"></span><span role="columnheader">升级后</span></div>`;
+    for (const block of blocks) {
+      if (block.kind === "fold") html += renderDiffFoldRow(block, cols);
+      else if (block.kind === "gap") html += renderDiffGapRow(block, cols);
+      else html += block.rows.map((row) => renderDiffSplitRow(row, riskMap)).join("");
+    }
+  } else {
+    html += `<div class="diff-col-head diff-col-head-unified" role="row"><span role="columnheader" aria-label="本地当前行号"></span><span role="columnheader" aria-label="升级后行号"></span><span role="columnheader">差异（本地当前 → 升级后）</span></div>`;
+    for (const block of blocks) {
+      if (block.kind === "fold") html += renderDiffFoldRow(block, cols);
+      else if (block.kind === "gap") html += renderDiffGapRow(block, cols);
+      else if (block.change) html += renderDiffUnifiedChangeBlock(block.rows, riskMap);
+      else html += block.rows.map((row) => renderDiffUnifiedRow(row.old, row.new, riskMap)).join("");
+    }
+  }
+
+  if (file.linesTruncated) {
+    html += `<div class="diff-fold-row" role="row"><div class="diff-fold-cell" role="cell" aria-colspan="${cols}"><div class="diff-truncated">文件较长，仅显示部分差异（共 ${file.totalLineCount ?? "?"} 行差异）</div></div></div>`;
+  }
+  return `<div class="diff-table" role="table" aria-label="${esc(file.path)} 差异对照">${html}</div>`;
+}
+
+function scrollDiffToLine(line) {
+  const viewer = $("#diff-viewer");
+  if (!viewer) return false;
+  let el = line ? viewer.querySelector(`[data-new-line="${line}"]`) : null;
+  const matched = Boolean(el);
+  if (!el) el = viewer.querySelector(".diff-row.is-change");
+  if (!el) {
+    viewer.scrollTop = 0;
+    return false;
+  }
+  viewer.scrollTop = Math.max(0, el.offsetTop - 48);
+  if (!matched) return false;
+  viewer.querySelectorAll(".is-flash").forEach((n) => n.classList.remove("is-flash"));
+  void el.offsetWidth;
+  el.classList.add("is-flash");
+  return true;
+}
+
+function scrollDiffToTarget(risks) {
+  const withLine = (risks || []).filter((r) => typeof r.line === "number").sort((a, b) => a.line - b.line);
+  scrollDiffToLine(withLine.length ? withLine[0].line : 0);
+}
+
+function renderDiffFileView(opts = {}) {
+  const preview = diffPreviewState.preview;
+  if (!preview) return;
+  const changed = getDiffChangedFiles(preview);
+  const file = changed.find((f) => f.path === diffPreviewState.selectedFile) || null;
+  const risks = file ? getDiffFileRisks(preview, file.path) : [];
+  renderDiffFileHead(file);
+  renderDiffFileRisks(risks);
+  const viewer = $("#diff-viewer");
+  const prevScroll = opts.preserveScroll ? viewer.scrollTop : 0;
+  viewer.setAttribute("aria-label", file ? `${file.path} 差异内容` : "差异内容");
+  document.querySelectorAll("#diff-file-list .diff-file-item").forEach((btn) => {
+    const active = btn.dataset.diffFile === diffPreviewState.selectedFile;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-current", active ? "true" : "false");
+  });
+  if (!changed.length) {
+    $("#diff-file-head").innerHTML = "";
+    $("#diff-file-risks").hidden = true;
+    $("#diff-file-risks").innerHTML = "";
+    viewer.innerHTML = `<div class="empty-state">本地文件与远端目标版本内容完全一致。</div>`;
+    return;
+  }
+  viewer.innerHTML = renderDiffViewerHtml(file, risks);
+  if (opts.preserveScroll) {
+    viewer.scrollTop = prevScroll;
+  } else {
+    scrollDiffToTarget(risks);
+  }
+}
+
+function selectDiffFile(path) {
+  if (!diffPreviewState.preview || diffPreviewState.selectedFile === path) return;
+  diffPreviewState.selectedFile = path;
+  renderDiffFileView();
+  announceDiffFile(path);
+}
 
 async function openDiffPreviewModal(skillName, force = false) {
   const reqSeq = ++diffPreviewState.reqSeq;
   diffPreviewState.skill = skillName;
   diffPreviewState.force = force;
+  diffPreviewState.preview = null;
+  diffPreviewState.selectedFile = null;
+  diffPreviewState.expandedGaps = new Set();
   const dlg = $("#diff-dialog");
-  $("#diff-title").textContent = `查看文件变更与风险提示 · ${skillName}`;
+  $("#diff-title").textContent = `查看变更 · ${skillName}`;
   $("#diff-sub-badges").innerHTML = "";
-  $("#diff-release-notes").hidden = true;
-  $("#diff-release-notes").textContent = "";
+  const verdictEl = $("#diff-verdict");
+  verdictEl.hidden = false;
+  verdictEl.className = "diff-verdict";
+  verdictEl.innerHTML = "";
+  $("#diff-local-warning").hidden = true;
+  $("#diff-local-warning").innerHTML = "";
+  const notesWrap = $("#diff-notes-wrap");
+  notesWrap.hidden = true;
+  notesWrap.open = false;
+  $("#diff-release-notes").innerHTML = "";
+  const errorEl = $("#diff-error");
+  errorEl.hidden = true;
+  errorEl.innerHTML = "";
+  $("#diff-workspace").hidden = true;
+  $("#diff-file-list").innerHTML = "";
+  $("#diff-sidebar-count").textContent = "";
+  $("#diff-sidebar-foot").hidden = true;
+  $("#diff-sidebar-foot").innerHTML = "";
+  $("#diff-file-head").innerHTML = "";
+  $("#diff-file-risks").hidden = true;
+  $("#diff-file-risks").innerHTML = "";
+  $("#diff-viewer").innerHTML = "";
   $("#diff-content").hidden = true;
   $("#diff-loading").hidden = false;
   const applyBtn = $("#diff-apply-btn");
@@ -3900,7 +4582,9 @@ async function openDiffPreviewModal(skillName, force = false) {
   diffPreviewState.needsRiskAck = false;
   $("#diff-risk-ack-wrap").hidden = true;
   $("#diff-risk-ack").checked = false;
+  dlg.setAttribute("aria-busy", "true");
   dlg.showModal();
+  announceDiffStatus("正在对比远端文件并扫描新增变更风险…");
 
   try {
     const data = await api("/api/update-preview", {
@@ -3911,87 +4595,23 @@ async function openDiffPreviewModal(skillName, force = false) {
     });
     if (reqSeq !== diffPreviewState.reqSeq || !dlg.open) return;
     const p = data.preview;
-    const verJump = p.remoteVersion
-      ? `${p.localVersion ? p.localVersion + " → " : ""}${p.remoteVersion}`
-      : p.remoteCommitSha;
-    $("#diff-sub-badges").innerHTML = `
-      <span class="pill" style="font-family:var(--font-mono)">${esc(p.repo)}${p.subpath ? "/" + esc(p.subpath) : ""}</span>
-      <span class="pill trigger-auto">${p.trackUsed === "release" ? "Release 正式版" : "main 分支"}</span>
-      <span class="pill" style="font-family:var(--font-mono)">${esc(verJump)}</span>
-      ${p.releaseUrl ? `<a href="${esc(safeUrl(p.releaseUrl))}" target="_blank" rel="noreferrer" class="btn-link">Release ↗</a>` : ""}
-    `;
-
-    const notesEl = $("#diff-release-notes");
-    if (p.releaseNotes) {
-      notesEl.hidden = false;
-      notesEl.textContent = p.releaseNotes;
-    } else notesEl.hidden = true;
-
-    const s = p.summary;
-    $("#diff-summary").innerHTML = `
-      <span class="pill tool-on">+${s.added} 新增</span>
-      <span class="pill">~${s.modified} 修改</span>
-      <span class="pill">-${s.removed} 移除</span>
-      <span class="pill" style="font-family:var(--font-mono)">+${s.totalAddedLines} / -${s.totalRemovedLines} 行</span>
-      ${s.newScriptsCount > 0 ? `<span class="pill warn">新增 ${s.newScriptsCount} 脚本</span>` : ""}
-    `;
-
-    const riskPanel = $("#diff-risk-panel");
-    if (!p.risks || p.risks.length === 0) {
-      riskPanel.innerHTML = `<div class="risk-safe-banner">${ICON_CHECK_CIRCLE}<span><strong>增量风险审计通过：</strong>本次更新的新增/改动行未发现高危命令、敏感凭据访问或疑似提示词注入。</span></div>`;
-    } else {
-      riskPanel.innerHTML = p.risks
-        .map((r) => {
-          const cls = r.severity === "HIGH" ? "risk-high" : r.severity === "MEDIUM" ? "risk-medium" : "";
-          const bCls = r.severity === "HIGH" ? "pill danger" : r.severity === "MEDIUM" ? "pill warn" : "pill";
-          const loc = r.line ? `${r.file}:${r.line}` : r.file;
-          return `
-            <div class="risk-card ${cls}">
-              <div class="risk-card-head">
-                <span class="${bCls}">${esc(r.severity)}</span>
-                <span style="font-family:var(--font-mono)">${esc(loc)}</span>
-                <span>${esc(r.summary)}</span>
-              </div>
-              <pre class="risk-card-code">${esc(r.snippet)}</pre>
-            </div>
-          `;
-        })
-        .join("");
-    }
-
-    const changed = (p.files || []).filter((f) => f.status !== "unchanged");
-    const filesEl = $("#diff-files");
-    if (changed.length === 0) {
-      filesEl.innerHTML = `<div class="empty-state">本地文件与远端目标版本内容完全一致。</div>`;
-    } else {
-      filesEl.innerHTML = changed
-        .map((f, idx) => {
-          const tag =
-            f.status === "added"
-              ? `<span class="pill tool-on">新增</span>`
-              : f.status === "removed"
-                ? `<span class="pill danger">移除</span>`
-                : `<span class="pill">修改</span>`;
-          const scriptPill = f.isScript ? `<span class="pill warn">脚本</span>` : "";
-          const linesHtml = (f.hunks || [])
-            .map((line) => {
-              const cls = line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "";
-              return `<span class="diff-line ${cls}">${esc(line)}</span>`;
-            })
-            .join("");
-          const trunc = f.truncated ? `<span class="diff-line hunk">...（差异较长已截断）</span>` : "";
-          return `
-            <details class="diff-file-card" ${idx < 3 ? "open" : ""}>
-              <summary>
-                <div class="diff-file-meta">${tag}<strong>${esc(f.path)}</strong>${scriptPill}</div>
-                <span style="color:var(--muted)">+${f.addedLines} / -${f.removedLines}</span>
-              </summary>
-              <pre class="diff-code">${linesHtml}${trunc}</pre>
-            </details>
-          `;
-        })
-        .join("");
-    }
+    diffPreviewState.preview = p;
+    renderDiffHeader(p);
+    renderDiffVerdict(p);
+    renderDiffLocalWarning(p);
+    renderDiffNotes(p);
+    diffPreviewState.selectedFile = pickDefaultDiffFile(p);
+    renderDiffSidebar(p);
+    $("#diff-loading").hidden = true;
+    $("#diff-content").hidden = false;
+    $("#diff-workspace").hidden = false;
+    renderDiffFileView();
+    dlg.setAttribute("aria-busy", "false");
+    const s = p.summary || {};
+    const fileNote = diffPreviewState.selectedFile ? `，当前显示 ${diffPreviewState.selectedFile}` : "，本地与远端内容一致";
+    announceDiffStatus(
+      `变更预览已生成：${s.added ?? 0} 个新增、${s.modified ?? 0} 个修改、${s.removed ?? 0} 个移除；${diffRiskAnnouncement(p)}${fileNote}`
+    );
 
     if (p.localModified && !force) {
       diffPreviewState.force = true;
@@ -3999,7 +4619,7 @@ async function openDiffPreviewModal(skillName, force = false) {
       applyBtn.textContent = "先备份并覆盖升级（检测到本地改动）";
     }
     // Risk gate: HIGH findings or newly added production scripts require explicit acknowledgement
-    const needsAck = s.riskHigh > 0 || (p.risks || []).some((r) => r.category === "new-script-file");
+    const needsAck = (p.summary?.riskHigh ?? 0) > 0 || (p.risks || []).some((r) => r.category === "new-script-file");
     diffPreviewState.needsRiskAck = needsAck;
     if (needsAck) {
       $("#diff-risk-ack-wrap").hidden = false;
@@ -4008,17 +4628,18 @@ async function openDiffPreviewModal(skillName, force = false) {
     } else {
       applyBtn.disabled = false;
     }
-    $("#diff-loading").hidden = true;
-    $("#diff-content").hidden = false;
   } catch (err) {
     if (reqSeq !== diffPreviewState.reqSeq || !dlg.open) return;
     $("#diff-loading").hidden = true;
     $("#diff-content").hidden = false;
-    $("#diff-release-notes").hidden = true;
-    $("#diff-release-notes").textContent = "";
-    $("#diff-summary").innerHTML = "";
-    $("#diff-risk-panel").innerHTML = "";
-    $("#diff-files").innerHTML = `
+    verdictEl.hidden = true;
+    $("#diff-local-warning").hidden = true;
+    notesWrap.hidden = true;
+    $("#diff-workspace").hidden = true;
+    errorEl.hidden = false;
+    dlg.setAttribute("aria-busy", "false");
+    announceDiffStatus(`无法生成 Diff 预览：${err.message}`);
+    errorEl.innerHTML = `
       <div class="empty-state">
         无法生成 Diff 预览：${esc(err.message)}
         <div style="margin-top:12px"><button type="button" class="btn btn-primary btn-sm" id="diff-retry-btn">重试生成预览</button></div>
@@ -4822,9 +5443,14 @@ $("#btn-update-all-top").addEventListener("click", () => {
   confirmBulkUpgrade(names);
 });
 
+let updatesSearchDebounceTimer = 0;
 $("#updates-search-input")?.addEventListener("input", (e) => {
-  state.updatesQuery = e.target.value;
-  renderUpdatesView();
+  const value = e.target.value;
+  clearTimeout(updatesSearchDebounceTimer);
+  updatesSearchDebounceTimer = setTimeout(() => {
+    state.updatesQuery = value;
+    renderUpdatesView();
+  }, 120);
 });
 
 document.addEventListener("change", (e) => {
@@ -5067,6 +5693,67 @@ $("#diff-apply-btn").addEventListener("click", () => {
   $("#diff-dialog").close();
   runApplyUpdates([diffPreviewState.skill], diffPreviewState.force, { riskAcknowledged });
 });
+$("#diff-dialog").addEventListener("click", (e) => {
+  const fileBtn = e.target.closest("[data-diff-file]");
+  if (fileBtn) {
+    selectDiffFile(fileBtn.dataset.diffFile);
+    return;
+  }
+  const expandBtn = e.target.closest("[data-diff-expand]");
+  if (expandBtn) {
+    const count = expandBtn.dataset.diffExpandCount || "";
+    diffPreviewState.expandedGaps.add(expandBtn.dataset.diffExpand);
+    renderDiffFileView({ preserveScroll: true });
+    $("#diff-viewer").focus({ preventScroll: true });
+    announceDiffStatus(count ? `已展开 ${count} 行未变更内容` : "已展开未变更内容");
+    return;
+  }
+  const viewBtn = e.target.closest("[data-diff-view]");
+  if (viewBtn) {
+    const mode = viewBtn.dataset.diffView === "unified" ? "unified" : "split";
+    if (mode !== diffPreviewState.viewMode) {
+      diffPreviewState.viewMode = mode;
+      renderDiffFileView({ preserveScroll: true });
+      $("#diff-file-head").querySelector(`[data-diff-view="${mode}"]`)?.focus();
+      announceDiffStatus(mode === "unified" ? "已切换为统一视图" : "已切换为并排视图");
+    }
+    return;
+  }
+  const jumpBtn = e.target.closest("[data-diff-jump-line]");
+  if (jumpBtn) {
+    const raw = jumpBtn.dataset.diffJumpLine;
+    const line = raw ? Number(raw) : 0;
+    const matched = scrollDiffToLine(line);
+    if (line) {
+      announceDiffStatus(matched ? `已定位到第 ${line} 行` : `当前视图中未找到第 ${line} 行`);
+    } else {
+      announceDiffStatus(matched || $("#diff-viewer").querySelector(".diff-row.is-change") ? "已定位到首个改动" : "没有可定位的改动");
+    }
+  }
+});
+$("#diff-file-list").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const items = Array.from(document.querySelectorAll("#diff-file-list .diff-file-item"));
+  if (!items.length) return;
+  e.preventDefault();
+  const idx = items.indexOf(document.activeElement);
+  const nextIdx = Math.max(0, Math.min(items.length - 1, idx + (e.key === "ArrowDown" ? 1 : -1)));
+  const next = items[nextIdx];
+  if (next) {
+    next.focus();
+    selectDiffFile(next.dataset.diffFile);
+  }
+});
+if (typeof window.matchMedia === "function") {
+  const diffNarrowMq = window.matchMedia("(max-width: 760px)");
+  const onDiffNarrowChange = () => {
+    if ($("#diff-dialog").open && diffPreviewState.preview) {
+      renderDiffFileView({ preserveScroll: true });
+    }
+  };
+  if (typeof diffNarrowMq.addEventListener === "function") diffNarrowMq.addEventListener("change", onDiffNarrowChange);
+  else if (typeof diffNarrowMq.addListener === "function") diffNarrowMq.addListener(onDiffNarrowChange);
+}
 
 const closeInstallPreview = () => {
   installPreviewState.reqSeq++;

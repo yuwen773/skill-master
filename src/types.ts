@@ -260,6 +260,24 @@ export interface IncrementalRiskFinding {
   snippet: string;
 }
 
+export interface StructuredDiffLine {
+  type: "eq" | "add" | "del";
+  oldNum?: number;
+  newNum?: number;
+  text: string;
+}
+
+/** Backend-collapsed unchanged region for very large files (content not sent). */
+export interface StructuredDiffGap {
+  type: "gap";
+  oldStart: number;
+  oldCount: number;
+  newStart: number;
+  newCount: number;
+}
+
+export type StructuredDiffEntry = StructuredDiffLine | StructuredDiffGap;
+
 export interface FileDiffEntry {
   path: string;
   status: "added" | "modified" | "removed" | "unchanged";
@@ -269,6 +287,12 @@ export interface FileDiffEntry {
   removedLines: number;
   hunks: string[];
   truncated?: boolean;
+  /** Structured diff lines (with line numbers) for the split diff viewer. */
+  lines?: StructuredDiffEntry[];
+  /** True when `lines` omits some entries because the file is very large. */
+  linesTruncated?: boolean;
+  /** Number of diff entries before any structured-line cap. */
+  totalLineCount?: number;
 }
 
 export interface UpdateDiffPreview {
