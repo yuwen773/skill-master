@@ -291,6 +291,7 @@ export function resolveOwnerAndSource(
         installedHash: userBinding.lastTreeSha ?? lock?.skillFolderHash,
         installedVersion,
         baseContentHash: userBinding.baseContentHash,
+        copyHashes: userBinding.copyHashes,
         installedAt: userBinding.updatedAt,
       },
     };

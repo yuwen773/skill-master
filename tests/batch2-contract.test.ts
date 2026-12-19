@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { fixSafeLintDefectWithSnapshot } from "../src/core/doctor.js";
 import { computeSkillContentHash } from "../src/core/hash.js";
@@ -28,17 +28,70 @@ function writeFile(filePath: string, content: string | Buffer): void {
 }
 
 function runCli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  return runCliWithImports(args, []);
+}
+
+function runCliWithImports(
+  args: string[],
+  extraImports: string[],
+  env?: NodeJS.ProcessEnv
+): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     execFile(
       process.execPath,
-      ["--import", "tsx", path.join(repoRoot, "src/cli/index.ts"), ...args],
-      { cwd: repoRoot, timeout: 60000 },
+      [...extraImports.flatMap((imp) => ["--import", imp]), "--import", "tsx", path.join(repoRoot, "src/cli/index.ts"), ...args],
+      { cwd: repoRoot, env: env ?? process.env, timeout: 60000 },
       (err, stdout, stderr) => {
         const code = err && typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : 0;
         resolve({ code, stdout: String(stdout), stderr: String(stderr) });
       }
     );
   });
+}
+
+/** Stubs global fetch in a CLI subprocess so --json stdout purity can be tested without network. */
+function writeGithubFetchStub(
+  dir: string,
+  files: Array<{ path: string; content: string }>,
+  opts?: { failStatus?: number }
+): { stubImport: string; env: NodeJS.ProcessEnv } {
+  const stubPath = path.join(dir, "github-fetch-stub.mjs");
+  writeFile(
+    stubPath,
+    `const commitSha = "0123456789abcdef0123456789abcdef01234567";
+const failStatus = ${opts?.failStatus ?? "null"};
+const files = JSON.parse(process.env.SM_TEST_GH_FILES || "[]");
+globalThis.fetch = async (input) => {
+  if (failStatus) return new Response("upstream unavailable", { status: failStatus });
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input);
+  if (url.includes("raw.githubusercontent.com/")) {
+    const marker = "/" + commitSha + "/";
+    const idx = url.indexOf(marker);
+    const encodedPath = idx >= 0 ? url.slice(idx + marker.length) : "";
+    const decodedPath = encodedPath.split("/").map((s) => decodeURIComponent(s)).join("/");
+    const file = files.find((f) => f.path === decodedPath);
+    if (!file) return new Response("not found", { status: 404 });
+    return new Response(file.content, { status: 200 });
+  }
+  if (url.includes("/releases")) return new Response(JSON.stringify([]), { status: 200 });
+  if (url.includes("/commits/")) {
+    return new Response(JSON.stringify({ sha: commitSha, commit: { tree: { sha: "root-tree" }, message: "init" } }), { status: 200 });
+  }
+  if (url.includes("/git/trees/")) {
+    return new Response(
+      JSON.stringify({ tree: files.map((f) => ({ path: f.path, type: "blob", mode: "100644", sha: "s", size: f.content.length })) }),
+      { status: 200 }
+    );
+  }
+  throw new Error("Unexpected fetch URL: " + url);
+};
+`,
+    "utf8"
+  );
+  return {
+    stubImport: pathToFileURL(stubPath).href,
+    env: { ...process.env, SM_TEST_GH_FILES: JSON.stringify(files) },
+  };
 }
 
 afterEach(async () => {
@@ -80,6 +133,87 @@ describe("CLI exit-code & JSON contract (batch2)", () => {
     expect(r.code).toBe(1);
     const regPath = path.join(home, ".skill-master", "registry.json");
     expect(fs.existsSync(regPath)).toBe(false);
+  }, 30000);
+
+  it("update --all --json stays pure JSON when nothing needs updating", async () => {
+    const home = makeTempHome();
+    const r = await runCli(["--home", home, "update", "--all", "--json"]);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({ results: [], missing: [], errors: [] });
+    expect(r.stderr).toContain("[INFO]");
+  }, 30000);
+
+  it("update --all --json reports failed checks instead of an empty success", async () => {
+    const home = makeTempHome();
+    seedTrackedSkill(home);
+    const stub = writeGithubFetchStub(home, [], { failStatus: 500 });
+    const r = await runCliWithImports(["--home", home, "update", "--all", "--json"], [stub.stubImport], stub.env);
+    expect(r.code).toBe(1);
+    const parsed = JSON.parse(r.stdout);
+    expect(parsed.results).toEqual([]);
+    expect(parsed.missing).toEqual([]);
+    expect(parsed.errors).toHaveLength(1);
+    expect(parsed.errors[0].skill).toBe("demo");
+    expect(parsed.errors[0].error).toContain("500");
+  }, 30000);
+
+  it("sync without --to exits 2 with a usage error", async () => {
+    const home = makeTempHome();
+    const r = await runCli(["--home", home, "sync", "demo"]);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("Usage: skill-master sync");
+    expect(r.stdout).toBe("");
+  }, 30000);
+
+  function seedTrackedSkill(home: string): string {
+    const paths = getRuntimePaths(home);
+    const dir = path.join(paths.agentDirs.agents, "demo");
+    writeFile(path.join(dir, "SKILL.md"), "---\nname: demo\n---\nOld body\n");
+    bindUserSource(paths, "demo", "owner/repo", "skills/demo", undefined, computeSkillContentHash(dir));
+    return dir;
+  }
+
+  it("update --all --yes --json stays pure JSON when applying an update", async () => {
+    const home = makeTempHome();
+    const dir = seedTrackedSkill(home);
+    const stub = writeGithubFetchStub(home, [
+      { path: "skills/demo/SKILL.md", content: "---\nname: demo\n---\nNew body\n" },
+    ]);
+    const r = await runCliWithImports(["--home", home, "update", "--all", "--yes", "--json"], [stub.stubImport], stub.env);
+    expect(r.code).toBe(0);
+    const parsed = JSON.parse(r.stdout);
+    expect(parsed.results).toHaveLength(1);
+    expect(parsed.results[0].updated).toBe(true);
+    expect(fs.readFileSync(path.join(dir, "SKILL.md"), "utf8")).toContain("New body");
+  }, 30000);
+
+  it("update <owner/repo> --json keeps suite progress text off stdout", async () => {
+    const home = makeTempHome();
+    const dir = seedTrackedSkill(home);
+    const stub = writeGithubFetchStub(home, [
+      { path: "skills/demo/SKILL.md", content: "---\nname: demo\n---\nNew body\n" },
+    ]);
+    const r = await runCliWithImports(["--home", home, "update", "owner/repo", "--json"], [stub.stubImport], stub.env);
+    expect(r.code).toBe(0);
+    const parsed = JSON.parse(r.stdout);
+    expect(parsed.results[0].skill).toBe("demo");
+    expect(r.stderr).toContain("[SUITE] Expanded owner/repo");
+    expect(fs.readFileSync(path.join(dir, "SKILL.md"), "utf8")).toContain("New body");
+  }, 30000);
+
+  it("bind --json keeps subpath auto-detection progress off stdout", async () => {
+    const home = makeTempHome();
+    const paths = getRuntimePaths(home);
+    writeFile(path.join(paths.agentDirs.agents, "demo", "SKILL.md"), "---\nname: demo\n---\nBody\n");
+    const stub = writeGithubFetchStub(home, [
+      { path: "skills/demo/SKILL.md", content: "---\nname: demo\n---\nBody\n" },
+    ]);
+    const r = await runCliWithImports(["--home", home, "bind", "demo", "owner/repo", "--json"], [stub.stubImport], stub.env);
+    expect(r.code).toBe(0);
+    const parsed = JSON.parse(r.stdout);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.binding.subpath).toBe("skills/demo");
+    expect(r.stderr).toContain("Scanning owner/repo");
   }, 30000);
 });
 

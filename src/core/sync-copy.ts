@@ -206,10 +206,19 @@ export function syncSkillCopy(paths: RuntimePaths, skillName: string, opts: Sync
       const registry = readUserRegistry(paths);
       const binding = registry.bindings[skillName];
       if (binding) {
-        binding.copyHashes = {
-          ...(binding.copyHashes ?? {}),
-          [normalizePathForCompare(realTarget)]: newHash,
-        };
+        const hashes: Record<string, string> = { ...(binding.copyHashes ?? {}) };
+        if (!binding.copyHashes) {
+          // Legacy binding (no per-copy map): backfill pre-existing copies so adding per-copy
+          // hashes does not turn unbaselined secondary copies into false "local-modified".
+          for (const c of candidates) {
+            const key = normalizePathForCompare(c.realPath);
+            if (key in hashes) continue;
+            const expected = resolveExpectedBaseline(skill.source, c.realPath, distinctDirs.indexOf(c.realPath));
+            hashes[key] = expected ?? c.contentHash;
+          }
+        }
+        hashes[normalizePathForCompare(realTarget)] = newHash;
+        binding.copyHashes = hashes;
         if (!binding.baseContentHash) binding.baseContentHash = newHash;
         binding.updatedAt = new Date().toISOString();
         writeUserRegistry(paths, registry);

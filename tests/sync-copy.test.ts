@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { computeSkillContentHash } from "../src/core/hash.js";
-import { getRuntimePaths } from "../src/core/paths.js";
+import { getRuntimePaths, normalizePathForCompare } from "../src/core/paths.js";
 import { scanWorkspace } from "../src/core/scanner.js";
 import { bindUserSource, computeCopyHashes, readUserRegistry } from "../src/core/sources.js";
 import { syncSkillCopy } from "../src/core/sync-copy.js";
@@ -123,5 +123,46 @@ describe("syncSkillCopy", () => {
     const binding = readUserRegistry(paths).bindings.demo;
     expect(binding?.copyHashes).toBeDefined();
     expect(resolveExpectedBaseline(binding, codexDir, 1)).toBe(codexHash);
+  });
+
+  it("exposes per-copy baselines on scanned sources for bound skills", () => {
+    const home = makeTempHome();
+    const claudeDir = path.join(home, ".claude", "skills", "demo");
+    writeSkill(claudeDir, "Bound copy");
+
+    const paths = getRuntimePaths(home);
+    const baseHash = computeSkillContentHash(claudeDir);
+    const copyHashes = computeCopyHashes([claudeDir]);
+    bindUserSource(paths, "demo", "owner/repo", "", undefined, baseHash, undefined, copyHashes);
+
+    const scanned = scanWorkspace(paths).skills.find((s) => s.name === "demo");
+    expect(scanned?.source.provider).toBe("user-registry");
+    expect(scanned?.source.copyHashes).toEqual(copyHashes);
+    expect(resolveExpectedBaseline(scanned!.source, claudeDir, 0)).toBe(baseHash);
+  });
+
+  it("backfills baselines for pre-existing copies when syncing from a legacy binding", () => {
+    const home = makeTempHome();
+    const claudeDir = path.join(home, ".claude", "skills", "demo");
+    const codexDir = path.join(home, ".codex", "skills", "demo");
+    writeSkill(claudeDir, "Claude flavor");
+    writeSkill(codexDir, "Codex flavor");
+
+    const paths = getRuntimePaths(home);
+    const claudeHash = computeSkillContentHash(claudeDir);
+    const codexHash = computeSkillContentHash(codexDir);
+    // Legacy binding: only baseContentHash, no per-copy map.
+    bindUserSource(paths, "demo", "owner/repo", "", undefined, claudeHash);
+
+    const applied = syncSkillCopy(paths, "demo", { from: "claude", to: ["dsh"] });
+    expect(applied.applied).toBe(true);
+
+    const dshDir = path.join(home, ".dsh", "skills", "demo");
+    const binding = readUserRegistry(paths).bindings.demo;
+    expect(binding?.copyHashes?.[normalizePathForCompare(claudeDir)]).toBe(claudeHash);
+    expect(binding?.copyHashes?.[normalizePathForCompare(codexDir)]).toBe(codexHash);
+    expect(binding?.copyHashes?.[normalizePathForCompare(dshDir)]).toBe(claudeHash);
+    // Divergent pre-existing copy stays unmodified relative to its backfilled baseline.
+    expect(resolveExpectedBaseline(binding!, codexDir, 1)).toBe(codexHash);
   });
 });

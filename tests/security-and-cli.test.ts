@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseAgentsFlag, parseArgs } from "../src/cli/index.js";
+import { computeSkillContentHash } from "../src/core/hash.js";
 import { installSkillFromGitHub, previewSkillInstall } from "../src/core/installer.js";
-import { getRuntimePaths } from "../src/core/paths.js";
+import { getRuntimePaths, normalizePathForCompare } from "../src/core/paths.js";
 import { scanWorkspace } from "../src/core/scanner.js";
 import { bindUserSource, readUserRegistry } from "../src/core/sources.js";
 import { listSnapshots } from "../src/core/snapshots.js";
@@ -345,7 +346,8 @@ describe("installer path containment, SKILL.md gate and overwrite safety", () =>
     );
     writeFile(path.join(claudeCopy, "claude-old.txt"), "stale claude copy\n");
 
-    bindUserSource(paths, "demo", "owner/repo", "skills/demo", undefined, undefined, "main");
+    const staleCopyHashes = { [normalizePathForCompare(claudeCopy)]: "stale-hash" };
+    bindUserSource(paths, "demo", "owner/repo", "skills/demo", undefined, undefined, "main", staleCopyHashes);
 
     const result = await installSkillFromGitHub(paths, {
       repo: "owner/repo",
@@ -371,7 +373,16 @@ describe("installer path containment, SKILL.md gate and overwrite safety", () =>
 
     const demoSnapshots = listSnapshots(paths).filter((s) => s.skill === "demo");
     expect(demoSnapshots.length).toBeGreaterThanOrEqual(2);
-    expect(readUserRegistry(paths).bindings.demo?.channel).toBe("main");
+    const binding = readUserRegistry(paths).bindings.demo;
+    expect(binding?.channel).toBe("main");
+    // Overwrite reinstall replaces stale per-copy baselines with fresh hashes for the new content.
+    const realCanonical = fs.realpathSync(canonicalDir);
+    const freshHash = computeSkillContentHash(realCanonical);
+    expect(binding?.copyHashes?.[normalizePathForCompare(realCanonical)]).toBe(freshHash);
+    expect(Object.values(binding?.copyHashes ?? {})).not.toContain("stale-hash");
+    // Scanning exposes the fresh copyHashes so the hash guard does not falsely flag local edits.
+    const scanned = scanWorkspace(paths).skills.find((s) => s.name === "demo");
+    expect(scanned?.source.copyHashes?.[normalizePathForCompare(realCanonical)]).toBe(freshHash);
   });
 });
 
