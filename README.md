@@ -49,6 +49,21 @@ sm check     # 检查上游更新（Release 优先，无 Release 自动回退 ma
 | 调用统计 | 纯本地扫描近 30 天会话日志生成热力图，零上传，增量缓存 |
 | 精准安装 | 默认只读预检（重叠预警 + 风险扫描 + 说明书预览），确认后以“单源 + Junction”分发到所选工具 |
 
+## Agent Skill（可选）
+
+仓库自带一个跨 Agent 的 Skill：`skills/skill-master/`（`SKILL.md` + `references/commands.md`）。安装后，Claude Code、Codex、Antigravity、Gemini CLI 等可以按你的自然语言请求，通过 `sm` CLI 安全地完成技能体检、查更新、看 Diff、升级、暂存/恢复、回滚、调用统计与安装。
+
+- 内置安全协议：任何写操作先预览（`--dry-run` / `sm diff` / preflight），经你明确确认后才执行；不会自行追加 `--yes` / `--force` / `--overwrite`，也不会未经逐个 Diff 确认就跑 `update --all --yes`。
+- 首次运行会自检 `sm --version`；若尚未安装，会先征得你同意再引导完成克隆、构建与 `npm link`。
+
+安装方式（任选其一）：
+
+- 把 `skills/skill-master/` 复制到目标 Agent 的技能目录（例如 Claude Code 的 `~/.claude/skills/skill-master`）。
+- 使用 Skills CLI：`npx skills add yuwen773/skill-master`。
+
+行为验证场景见 `tests/skill/safety-scenarios.md`。
+
+
 ## 命令行
 
 主要命令一览（细节以 `sm --help` 为准，子命令加 `--help` 查看）：
