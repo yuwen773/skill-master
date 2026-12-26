@@ -93,7 +93,10 @@ export function refreshBindingBaselines(binding: UserSourceBinding, dirs: string
   if (binding.copyHashes) {
     binding.copyHashes = { ...binding.copyHashes, ...hashes };
   }
-  binding.baseContentHash = computeSkillContentHash(dirs[0]);
+  const primaryHash = hashes[normalizePathForCompare(dirs[0])];
+  if (primaryHash) {
+    binding.baseContentHash = primaryHash;
+  }
 }
 
 export function bindUserSource(
@@ -223,15 +226,116 @@ export function loadSourceIndexes(paths: RuntimePaths): SourceIndexes {
   };
 }
 
+const gitRemoteMtimeCache = new Map<string, { sig: string; url: string | undefined }>();
+
+/**
+ * Reads `remote.origin.url` for a git-cloned skill directory.
+ * Uses a strict fast-path for plain `.git/config` files (no includes, no insteadOf,
+ * no worktree `.git` pointer, single unquoted URL) and falls back to native
+ * `git remote get-url origin` for anything non-trivial so Git semantics stay 100% exact.
+ */
+function tryParseSimpleGitOriginUrl(gitDir: string): { handled: boolean; url?: string } {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(gitDir);
+  } catch {
+    return { handled: false };
+  }
+  // Worktrees / submodules use a `.git` file pointer; defer to native `git`
+  if (!st.isDirectory()) return { handled: false };
+
+  const cfgPath = path.join(gitDir, "config");
+  let raw: string;
+  try {
+    raw = fs.readFileSync(cfgPath, "utf8");
+  } catch {
+    return { handled: false };
+  }
+
+  // Defer to native `git` whenever advanced config directives or line continuations appear
+  if (
+    /^\s*\[(?:include|includeIf|url\s)/im.test(raw) ||
+    /\\\r?\n/.test(raw) ||
+    /insteadof/i.test(raw)
+  ) {
+    return { handled: false };
+  }
+
+  // Also defer if user's global ~/.gitconfig rewrites URLs via insteadOf
+  const home = process.env.HOME || process.env.USERPROFILE;
+  if (home) {
+    try {
+      const globalCfg = path.join(home, ".gitconfig");
+      if (fs.existsSync(globalCfg) && /insteadof/i.test(fs.readFileSync(globalCfg, "utf8"))) {
+        return { handled: false };
+      }
+    } catch {
+      return { handled: false };
+    }
+  }
+
+  let inOrigin = false;
+  const urls: string[] = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    if (line.startsWith("[")) {
+      inOrigin = /^\[\s*remote\s+"origin"\s*\]$/i.test(line);
+      continue;
+    }
+    if (!inOrigin) continue;
+    const m = line.match(/^url\s*=\s*(.+)$/i);
+    if (m) {
+      const val = m[1].trim();
+      // Quoted values or inline comments defer to native git
+      if (val.includes('"') || val.includes("#") || val.includes(";")) {
+        return { handled: false };
+      }
+      urls.push(val);
+    }
+  }
+
+  if (urls.length === 1 && urls[0]) {
+    return { handled: true, url: urls[0] };
+  }
+  // Missing origin or multiple URLs: fall back to native git to be 100% sure
+  return { handled: false };
+}
+
 export function readGitRemote(dirPath: string | null): string | undefined {
-  if (!dirPath || !fs.existsSync(path.join(dirPath, ".git"))) return undefined;
+  if (!dirPath) return undefined;
+  const gitEntry = path.join(dirPath, ".git");
+  if (!fs.existsSync(gitEntry)) return undefined;
+
+  // Stat-verified cache for repeated calls inside the same process
+  let cacheSig = "";
+  try {
+    const cfgPath = path.join(gitEntry, "config");
+    const st = fs.statSync(cfgPath);
+    cacheSig = `${st.mtimeMs}:${st.size}`;
+    const cached = gitRemoteMtimeCache.get(dirPath);
+    if (cached && cached.sig === cacheSig) {
+      return cached.url;
+    }
+  } catch {
+    cacheSig = "";
+  }
+
+  const fast = tryParseSimpleGitOriginUrl(gitEntry);
+  if (fast.handled) {
+    if (cacheSig) gitRemoteMtimeCache.set(dirPath, { sig: cacheSig, url: fast.url });
+    return fast.url;
+  }
+
   try {
     const url = execFileSync("git", ["-C", dirPath, "remote", "get-url", "origin"], {
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
       encoding: "utf8",
     }).trim();
-    return url || undefined;
+    const resolved = url || undefined;
+    if (cacheSig) gitRemoteMtimeCache.set(dirPath, { sig: cacheSig, url: resolved });
+    return resolved;
   } catch {
     return undefined;
   }
@@ -242,7 +346,8 @@ export function resolveOwnerAndSource(
   realPaths: string[],
   frontmatter: FrontmatterData,
   indexes: SourceIndexes,
-  paths: RuntimePaths
+  paths: RuntimePaths,
+  gitRemoteCache?: Map<string, string | undefined>
 ): { owner: OwnerCategory; source: SourceInfo } {
   const primaryReal = realPaths[0] ?? null;
   const userBinding = indexes.userRegistry.bindings[name];
@@ -291,13 +396,22 @@ export function resolveOwnerAndSource(
         installedHash: userBinding.lastTreeSha ?? lock?.skillFolderHash,
         installedVersion,
         baseContentHash: userBinding.baseContentHash,
+        copyHashes: userBinding.copyHashes,
         installedAt: userBinding.updatedAt,
       },
     };
   }
 
   // 4. Direct git clone inside the skill directory
-  const gitRemote = readGitRemote(primaryReal);
+  let gitRemote: string | undefined;
+  if (primaryReal) {
+    if (gitRemoteCache?.has(primaryReal)) {
+      gitRemote = gitRemoteCache.get(primaryReal);
+    } else {
+      gitRemote = readGitRemote(primaryReal);
+      gitRemoteCache?.set(primaryReal, gitRemote);
+    }
+  }
   if (gitRemote) {
     return {
       owner: "git-clone",

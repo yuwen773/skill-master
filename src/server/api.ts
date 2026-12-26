@@ -2,17 +2,16 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentId, UpdateChannel, UpdateCheckResult, UserSourceBinding } from "../types.js";
+import type { AgentId, ScanReport, UpdateChannel, UpdateCheckResult, UserSourceBinding } from "../types.js";
 import { previewSkillUpdate } from "../core/diff-preview.js";
 import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
 import { fixSafeLintDefectWithSnapshot } from "../core/doctor.js";
-import { computeSkillContentHash } from "../core/hash.js";
 import {
   installSkillFromGitHub,
   previewSkillInstall,
   searchUpstreamRegistries,
 } from "../core/installer.js";
-import type { RuntimePaths } from "../core/paths.js";
+import { normalizePathForCompare, type RuntimePaths } from "../core/paths.js";
 import { scanWorkspace } from "../core/scanner.js";
 import { isValidSkillName } from "../core/skill-name.js";
 import { listSnapshots, planRollback, rollbackSkillSnapshot } from "../core/snapshots.js";
@@ -168,12 +167,278 @@ function sendJson(res: http.ServerResponse, code: number, data: unknown): void {
   res.end(body);
 }
 
+function sendJsonBuffer(res: http.ServerResponse, code: number, body: Buffer): void {
+  res.writeHead(code, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(body.length),
+    "Cache-Control": "no-store",
+    ...SECURITY_HEADERS,
+  });
+  res.end(body);
+}
+
+export interface WorkspaceReadCache {
+  get(): ScanReport;
+  getSerializedScanEnvelope(): Buffer;
+  refresh(): ScanReport;
+  invalidate(): void;
+  dispose(): void;
+}
+
+const HEALTHY_CACHE_TTL_MS = 5000;
+const DEGRADED_CACHE_TTL_MS = 500;
+const MAX_EXTERNAL_TARGET_WATCHERS = 48;
+
+/**
+ * Process-local read cache for Web workbench read endpoints.
+ * - Watches agent skill dirs, stash/legacy dirs, state dir, .skill-lock.json,
+ *   skills-manager.db (+ -wal, ignoring -shm read-only sidecars), and external Junction targets.
+ * - Enforces a bounded TTL fallback even when watchers appear healthy.
+ * - Write endpoints MUST NEVER rely on cached realPaths; they call refresh() directly
+ *   and invalidate() in try/finally.
+ */
+export function createWorkspaceReadCache(
+  paths: RuntimePaths,
+  scanFn: (p: RuntimePaths) => ScanReport = scanWorkspace,
+  opts?: { healthyTtlMs?: number; degradedTtlMs?: number }
+): WorkspaceReadCache {
+  const healthyTtlMs = opts?.healthyTtlMs ?? HEALTHY_CACHE_TTL_MS;
+  const degradedTtlMs = opts?.degradedTtlMs ?? DEGRADED_CACHE_TTL_MS;
+  const supportsRecursive = process.platform === "win32" || process.platform === "darwin";
+
+  let cachedReport: ScanReport | null = null;
+  let cachedScanBuf: Buffer | null = null;
+  let cachedAt = 0;
+  let dirty = true;
+  let generation = 0;
+  let disposed = false;
+  let watcherDegraded = !supportsRecursive;
+
+  const watchers = new Map<string, { watcher: fs.FSWatcher; recursive: boolean }>();
+
+  const markDirty = () => {
+    dirty = true;
+    generation++;
+  };
+
+  const isInsideWatchedRoot = (targetDir: string, roots: string[]): boolean => {
+    const normTarget = normalizePathForCompare(targetDir);
+    for (const root of roots) {
+      const normRoot = normalizePathForCompare(root);
+      if (normTarget === normRoot || normTarget.startsWith(normRoot + path.sep)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const syncWatchers = (report: ScanReport) => {
+    if (disposed) return;
+
+    const desired = new Map<
+      string,
+      { dir: string; recursive: boolean; filter?: (filename: string | null) => boolean }
+    >();
+
+    const addTarget = (
+      dir: string,
+      recursive: boolean,
+      filter?: (filename: string | null) => boolean
+    ) => {
+      if (!dir) return;
+      const key = normalizePathForCompare(dir);
+      const existing = desired.get(key);
+      if (existing) {
+        if (recursive && !existing.recursive) existing.recursive = true;
+        if (!filter) existing.filter = undefined;
+        return;
+      }
+      desired.set(key, { dir, recursive, filter });
+    };
+
+    const recursiveRoots: string[] = [];
+    for (const dir of Object.values(paths.agentDirs)) {
+      if (!dir) continue;
+      addTarget(dir, true);
+      recursiveRoots.push(dir);
+    }
+    for (const dir of [paths.stashDir, paths.legacyStandbyDir]) {
+      addTarget(dir, true);
+      recursiveRoots.push(dir);
+    }
+
+    // State directory (non-recursive: catches config.json, registry.json, stash-manifest.json, telemetry-cache.json, atomic rename)
+    const stateFiles = new Set([
+      path.basename(paths.configPath).toLowerCase(),
+      path.basename(paths.registryPath).toLowerCase(),
+      path.basename(paths.stashManifestPath).toLowerCase(),
+      path.basename(paths.legacyStandbyManifestPath).toLowerCase(),
+      path.basename(paths.telemetryCachePath).toLowerCase(),
+    ]);
+    addTarget(paths.stateDir, false, (fn) => {
+      if (!fn) return true;
+      const base = path.basename(fn).toLowerCase();
+      if (base.endsWith(".tmp") || base.includes(".tmp.")) return false;
+      return stateFiles.has(base);
+    });
+
+    // .skill-lock.json parent directory
+    const lockBase = path.basename(paths.skillLockPath).toLowerCase();
+    addTarget(path.dirname(paths.skillLockPath), false, (fn) => {
+      if (!fn) return true;
+      return path.basename(fn).toLowerCase() === lockBase;
+    });
+
+    // skills-manager SQLite DB + WAL (explicitly ignore -shm read-only sidecar touches)
+    const dbBase = path.basename(paths.skillsManagerDbPath).toLowerCase();
+    const dbWalBase = `${dbBase}-wal`;
+    const dbShmBase = `${dbBase}-shm`;
+    addTarget(path.dirname(paths.skillsManagerDbPath), false, (fn) => {
+      if (!fn) return true;
+      const base = path.basename(fn).toLowerCase();
+      if (base === dbShmBase) return false;
+      return base === dbBase || base === dbWalBase;
+    });
+
+    // External realPath targets of Junctions/symlinks outside already-watched recursive roots
+    let externalCount = 0;
+    for (const sk of report.skills) {
+      for (const inst of sk.instances) {
+        if (!inst.realPath || inst.isBrokenLink) continue;
+        if (isInsideWatchedRoot(inst.realPath, recursiveRoots)) continue;
+        const key = normalizePathForCompare(inst.realPath);
+        if (desired.has(key)) continue;
+        if (externalCount >= MAX_EXTERNAL_TARGET_WATCHERS) {
+          watcherDegraded = true;
+          break;
+        }
+        addTarget(inst.realPath, true);
+        externalCount++;
+      }
+    }
+
+    // Close obsolete watchers
+    for (const [key, entry] of watchers) {
+      const want = desired.get(key);
+      if (!want || want.recursive !== entry.recursive) {
+        try {
+          entry.watcher.close();
+        } catch {
+          // ignore
+        }
+        watchers.delete(key);
+      }
+    }
+
+    // Open watchers for existing directories
+    for (const [key, target] of desired) {
+      if (watchers.has(key)) continue;
+      let isDir = false;
+      try {
+        isDir = fs.statSync(target.dir).isDirectory();
+      } catch {
+        isDir = false;
+      }
+      if (!isDir) continue;
+
+      const useRecursive = target.recursive && supportsRecursive;
+      if (target.recursive && !supportsRecursive) {
+        watcherDegraded = true;
+      }
+      try {
+        const watcher = fs.watch(
+          target.dir,
+          { persistent: false, recursive: useRecursive },
+          (_eventType, filename) => {
+            const name = typeof filename === "string" ? filename : filename ? String(filename) : null;
+            if (target.filter && !target.filter(name)) return;
+            markDirty();
+          }
+        );
+        watcher.on("error", () => {
+          watcherDegraded = true;
+          markDirty();
+          try {
+            watcher.close();
+          } catch {
+            // ignore
+          }
+          watchers.delete(key);
+        });
+        watchers.set(key, { watcher, recursive: target.recursive });
+      } catch {
+        watcherDegraded = true;
+      }
+    }
+  };
+
+  const runScan = (): ScanReport => {
+    const startGen = generation;
+    const report = scanFn(paths);
+    const now = Date.now();
+    // Only commit to cache if no invalidation occurred mid-scan
+    if (!disposed && generation === startGen) {
+      cachedReport = report;
+      cachedScanBuf = null;
+      cachedAt = now;
+      dirty = false;
+      syncWatchers(report);
+    }
+    return report;
+  };
+
+  const isFresh = (): boolean => {
+    if (dirty || !cachedReport) return false;
+    const ttl = watcherDegraded ? degradedTtlMs : healthyTtlMs;
+    return Date.now() - cachedAt < ttl;
+  };
+
+  return {
+    get(): ScanReport {
+      if (isFresh()) return cachedReport!;
+      return runScan();
+    },
+    getSerializedScanEnvelope(): Buffer {
+      if (isFresh() && cachedScanBuf) return cachedScanBuf;
+      const report = isFresh() ? cachedReport! : runScan();
+      const buf = Buffer.from(JSON.stringify({ ok: true, report }), "utf8");
+      if (!dirty && cachedReport === report) {
+        cachedScanBuf = buf;
+      }
+      return buf;
+    },
+    refresh(): ScanReport {
+      markDirty();
+      return runScan();
+    },
+    invalidate(): void {
+      markDirty();
+      cachedReport = null;
+      cachedScanBuf = null;
+    },
+    dispose(): void {
+      disposed = true;
+      cachedReport = null;
+      cachedScanBuf = null;
+      for (const entry of watchers.values()) {
+        try {
+          entry.watcher.close();
+        } catch {
+          // ignore
+        }
+      }
+      watchers.clear();
+    },
+  };
+}
+
 export async function startWebServer(
   paths: RuntimePaths,
   port = 4789
 ): Promise<{ server: http.Server; url: string }> {
   initLogger(paths);
   let actualPort = port;
+  const scanCache = createWorkspaceReadCache(paths);
   const server = http.createServer(async (req, res) => {
     const method = req.method ?? "GET";
     let pathname = "/";
@@ -185,15 +450,19 @@ export async function startWebServer(
         validatePostRequest(req, actualPort);
       }
 
-      // REST API
+      // REST API (read-only endpoints use scanCache; ?refresh=1 forces a live rescan)
       if (pathname === "/api/scan" && method === "GET") {
-        const report = scanWorkspace(paths);
-        sendJson(res, 200, { ok: true, report });
+        const forceRefresh =
+          reqUrl.searchParams.get("refresh") === "1" || reqUrl.searchParams.get("force") === "1";
+        if (forceRefresh) {
+          scanCache.refresh();
+        }
+        sendJsonBuffer(res, 200, scanCache.getSerializedScanEnvelope());
         return;
       }
 
       if (pathname === "/api/agents" && method === "GET") {
-        const report = scanWorkspace(paths);
+        const report = scanCache.get();
         sendJson(res, 200, {
           ok: true,
           agents: report.agents,
@@ -204,7 +473,7 @@ export async function startWebServer(
 
       if (pathname === "/api/skill-detail" && method === "GET") {
         const name = reqUrl.searchParams.get("name")?.trim() ?? "";
-        const report = scanWorkspace(paths);
+        const report = scanCache.get();
         const skill = report.skills.find((s) => s.name === name);
         if (!skill) {
           sendJson(res, 404, { ok: false, error: `找不到技能: ${name}` });
@@ -226,9 +495,14 @@ export async function startWebServer(
         const body = await readJsonBody(req);
         const names = parseSkillNames(body);
         const agents = parseAgentIds(body);
-        const results = names.flatMap((n) => stashSkill(paths, n, agents, false));
-        invalidateUpdateCache(paths, names);
-        sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
+        let results;
+        try {
+          results = names.flatMap((n) => stashSkill(paths, n, agents, false));
+          invalidateUpdateCache(paths, names);
+        } finally {
+          scanCache.invalidate();
+        }
+        sendJson(res, 200, { ok: true, results, report: scanCache.refresh() });
         return;
       }
 
@@ -236,9 +510,14 @@ export async function startWebServer(
         const body = await readJsonBody(req);
         const names = parseSkillNames(body);
         const agents = parseAgentIds(body);
-        const results = names.flatMap((n) => unstashSkill(paths, n, agents, false));
-        invalidateUpdateCache(paths, names);
-        sendJson(res, 200, { ok: true, results, report: scanWorkspace(paths) });
+        let results;
+        try {
+          results = names.flatMap((n) => unstashSkill(paths, n, agents, false));
+          invalidateUpdateCache(paths, names);
+        } finally {
+          scanCache.invalidate();
+        }
+        sendJson(res, 200, { ok: true, results, report: scanCache.refresh() });
         return;
       }
 
@@ -277,20 +556,26 @@ export async function startWebServer(
           return;
         }
         const fromRaw = typeof body.from === "string" ? body.from.trim().toLowerCase() : "";
-        const plan = syncSkillCopy(paths, name, {
-          from: fromRaw || undefined,
-          to,
-          dryRun: Boolean(body.dryRun),
-        });
+        const dryRun = Boolean(body.dryRun);
+        let plan;
+        try {
+          plan = syncSkillCopy(paths, name, {
+            from: fromRaw || undefined,
+            to,
+            dryRun,
+          });
+          if (plan.applied) invalidateUpdateCache(paths, [name]);
+        } finally {
+          if (!dryRun) scanCache.invalidate();
+        }
         if (plan.error) {
           sendJson(res, 400, { ok: false, error: plan.error, plan });
           return;
         }
-        if (plan.applied) invalidateUpdateCache(paths, [name]);
         sendJson(res, 200, {
           ok: true,
           plan,
-          ...(plan.applied ? { report: scanWorkspace(paths) } : {}),
+          ...(plan.applied ? { report: scanCache.refresh() } : {}),
         });
         return;
       }
@@ -324,7 +609,7 @@ export async function startWebServer(
         const requestedNames = Array.isArray(body.names)
           ? (body.names as string[]).map((x) => String(x).trim()).filter(Boolean)
           : [];
-        const report = scanWorkspace(paths);
+        const report = scanCache.get();
         const targets =
           requestedNames.length > 0
             ? report.skills.filter((s) => requestedNames.includes(s.name))
@@ -342,58 +627,62 @@ export async function startWebServer(
         const failed: Array<{ name: string; error: string }> = [];
         const previousBindings: Array<{ name: string; binding: UserSourceBinding | null }> = [];
 
-        for (const item of rawItems) {
-          const rec = item as Record<string, unknown>;
-          const name = String(rec.name ?? "").trim();
-          const rawRepo = String(rec.repo ?? "").trim();
-          const branch = typeof rec.branch === "string" && rec.branch.trim() ? rec.branch.trim() : undefined;
-          if (!name || !rawRepo) {
-            failed.push({ name: name || "(unknown)", error: "缺少技能名或仓库地址" });
-            continue;
-          }
-          const parsed = parseGithubInput(rawRepo);
-          if (!parsed.repo) {
-            failed.push({ name, error: `无法识别 GitHub 仓库地址：${rawRepo}` });
-            continue;
-          }
-          let subpath = typeof rec.subpath === "string" ? rec.subpath.trim() : (parsed.subpath ?? "");
-          if (rec.subpath === undefined && !parsed.subpath) {
-            try {
-              const detected = await detectSkillSubpathInRepo(parsed.repo, name, branch);
-              if (detected.matchedSubpath !== null) {
-                subpath = detected.matchedSubpath;
-              } else {
+        try {
+          for (const item of rawItems) {
+            const rec = item as Record<string, unknown>;
+            const name = String(rec.name ?? "").trim();
+            const rawRepo = String(rec.repo ?? "").trim();
+            const branch = typeof rec.branch === "string" && rec.branch.trim() ? rec.branch.trim() : undefined;
+            if (!name || !rawRepo) {
+              failed.push({ name: name || "(unknown)", error: "缺少技能名或仓库地址" });
+              continue;
+            }
+            const parsed = parseGithubInput(rawRepo);
+            if (!parsed.repo) {
+              failed.push({ name, error: `无法识别 GitHub 仓库地址：${rawRepo}` });
+              continue;
+            }
+            let subpath = typeof rec.subpath === "string" ? rec.subpath.trim() : (parsed.subpath ?? "");
+            if (rec.subpath === undefined && !parsed.subpath) {
+              try {
+                const detected = await detectSkillSubpathInRepo(parsed.repo, name, branch);
+                if (detected.matchedSubpath !== null) {
+                  subpath = detected.matchedSubpath;
+                } else {
+                  failed.push({
+                    name,
+                    error:
+                      detected.reason === "ambiguous"
+                        ? `仓库 ${parsed.repo} 含多个技能，请单独选择子目录`
+                        : `未在 ${parsed.repo} 中检测到 SKILL.md`,
+                  });
+                  continue;
+                }
+              } catch (err) {
                 failed.push({
                   name,
-                  error:
-                    detected.reason === "ambiguous"
-                      ? `仓库 ${parsed.repo} 含多个技能，请单独选择子目录`
-                      : `未在 ${parsed.repo} 中检测到 SKILL.md`,
+                  error: err instanceof Error ? err.message : String(err),
                 });
                 continue;
               }
-            } catch (err) {
-              failed.push({
-                name,
-                error: err instanceof Error ? err.message : String(err),
-              });
-              continue;
             }
+
+            const found = report.skills.find((s) => s.name === name);
+            const realDirs = found
+              ? Array.from(new Set(found.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p))))
+              : [];
+            const copyHashes = computeCopyHashes(realDirs);
+            const baseHash = realDirs[0] ? copyHashes[normalizePathForCompare(realDirs[0])] : undefined;
+            previousBindings.push({ name, binding: getUserBinding(paths, name) });
+            const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash, undefined, copyHashes);
+            bound.push({ name, repo: binding.repo!, subpath: binding.subpath ?? "" });
           }
 
-          const found = report.skills.find((s) => s.name === name);
-          const realDirs = found
-            ? Array.from(new Set(found.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p))))
-            : [];
-          const baseHash = realDirs[0] ? computeSkillContentHash(realDirs[0]) : undefined;
-          const copyHashes = computeCopyHashes(realDirs);
-          previousBindings.push({ name, binding: getUserBinding(paths, name) });
-          const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash, undefined, copyHashes);
-          bound.push({ name, repo: binding.repo!, subpath: binding.subpath ?? "" });
+          invalidateUpdateCache(paths, bound.map((b) => b.name));
+        } finally {
+          scanCache.invalidate();
         }
-
-        invalidateUpdateCache(paths, bound.map((b) => b.name));
-        sendJson(res, 200, { ok: true, bound, failed, previousBindings, report: scanWorkspace(paths) });
+        sendJson(res, 200, { ok: true, bound, failed, previousBindings, report: scanCache.refresh() });
         return;
       }
 
@@ -446,12 +735,17 @@ export async function startWebServer(
         const realDirs = found
           ? Array.from(new Set(found.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p))))
           : [];
-        const baseHash = realDirs[0] ? computeSkillContentHash(realDirs[0]) : undefined;
         const copyHashes = computeCopyHashes(realDirs);
+        const baseHash = realDirs[0] ? copyHashes[normalizePathForCompare(realDirs[0])] : undefined;
         const previousBinding = getUserBinding(paths, name);
-        const binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash, undefined, copyHashes);
-        invalidateUpdateCache(paths, [name]);
-        sendJson(res, 200, { ok: true, binding, previousBinding, detectReason, report: scanWorkspace(paths) });
+        let binding;
+        try {
+          binding = bindUserSource(paths, name, parsed.repo, subpath, branch, baseHash, undefined, copyHashes);
+          invalidateUpdateCache(paths, [name]);
+        } finally {
+          scanCache.invalidate();
+        }
+        sendJson(res, 200, { ok: true, binding, previousBinding, detectReason, report: scanCache.refresh() });
         return;
       }
 
@@ -459,9 +753,14 @@ export async function startWebServer(
         const body = await readJsonBody(req);
         const name = String(body.name ?? "").trim();
         const previousBinding = getUserBinding(paths, name);
-        const ok = unbindUserSource(paths, name);
-        if (ok) invalidateUpdateCache(paths, [name]);
-        sendJson(res, 200, { ok, previousBinding, report: scanWorkspace(paths) });
+        let ok = false;
+        try {
+          ok = unbindUserSource(paths, name);
+          if (ok) invalidateUpdateCache(paths, [name]);
+        } finally {
+          scanCache.invalidate();
+        }
+        sendJson(res, 200, { ok, previousBinding, report: scanCache.refresh() });
         return;
       }
 
@@ -471,24 +770,28 @@ export async function startWebServer(
           let restoredCount = 0;
           const restoredNames: string[] = [];
           const failed: Array<{ name: string; error: string }> = [];
-          for (const raw of body.items) {
-            const rec = raw as Record<string, unknown>;
-            const name = String(rec?.name ?? "").trim();
-            if (!name) {
-              failed.push({ name: "(unknown)", error: "缺少技能名" });
-              continue;
+          try {
+            for (const raw of body.items) {
+              const rec = raw as Record<string, unknown>;
+              const name = String(rec?.name ?? "").trim();
+              if (!name) {
+                failed.push({ name: "(unknown)", error: "缺少技能名" });
+                continue;
+              }
+              const binding = (rec.binding ?? null) as UserSourceBinding | null;
+              try {
+                restoreUserBinding(paths, name, binding);
+                restoredCount++;
+                restoredNames.push(name);
+              } catch (err) {
+                failed.push({ name, error: err instanceof Error ? err.message : String(err) });
+              }
             }
-            const binding = (rec.binding ?? null) as UserSourceBinding | null;
-            try {
-              restoreUserBinding(paths, name, binding);
-              restoredCount++;
-              restoredNames.push(name);
-            } catch (err) {
-              failed.push({ name, error: err instanceof Error ? err.message : String(err) });
-            }
+            invalidateUpdateCache(paths, restoredNames);
+          } finally {
+            scanCache.invalidate();
           }
-          invalidateUpdateCache(paths, restoredNames);
-          sendJson(res, 200, { ok: failed.length === 0, restoredCount, failed, report: scanWorkspace(paths) });
+          sendJson(res, 200, { ok: failed.length === 0, restoredCount, failed, report: scanCache.refresh() });
           return;
         }
         const name = String(body.name ?? "").trim();
@@ -497,9 +800,13 @@ export async function startWebServer(
           return;
         }
         const binding = (body.binding ?? null) as UserSourceBinding | null;
-        restoreUserBinding(paths, name, binding);
-        invalidateUpdateCache(paths, [name]);
-        sendJson(res, 200, { ok: true, report: scanWorkspace(paths) });
+        try {
+          restoreUserBinding(paths, name, binding);
+          invalidateUpdateCache(paths, [name]);
+        } finally {
+          scanCache.invalidate();
+        }
+        sendJson(res, 200, { ok: true, report: scanCache.refresh() });
         return;
       }
 
@@ -509,10 +816,14 @@ export async function startWebServer(
           ? (body.names as string[]).map((x) => String(x).trim()).filter(Boolean)
           : [String(body.name ?? "").trim()].filter(Boolean);
         const channel = body.channel === "main" ? "main" : "stable";
-        for (const n of names) {
-          setSkillChannel(paths, n, channel as UpdateChannel);
+        try {
+          for (const n of names) {
+            setSkillChannel(paths, n, channel as UpdateChannel);
+          }
+        } finally {
+          scanCache.invalidate();
         }
-        const report = scanWorkspace(paths);
+        const report = scanCache.refresh();
         const updates = names.length > 0 ? await checkUpdates(report.skills, paths, names) : [];
         if (updates.length > 0) {
           mergeUpdateCache(paths, updates, readUpdateCache(paths)?.checkedAt ?? new Date().toISOString());
@@ -527,7 +838,7 @@ export async function startWebServer(
       }
 
       if (pathname === "/api/updates" && method === "GET") {
-        const report = scanWorkspace(paths);
+        const report = scanCache.get();
         const cache = readUpdateCache(paths);
         const byName = new Map(report.skills.map((s) => [s.name, s]));
         const results = (cache?.results ?? []).filter((r) => {
@@ -543,7 +854,7 @@ export async function startWebServer(
       if (pathname === "/api/check-updates" && method === "POST") {
         const body = await readJsonBody(req);
         const names = Array.isArray(body.names) && body.names.length > 0 ? (body.names as string[]) : undefined;
-        const report = scanWorkspace(paths);
+        const report = scanCache.refresh();
         if (!names) {
           if (!inFlightFullUpdateCheck) {
             inFlightFullUpdateCheck = checkUpdates(report.skills, paths).finally(() => {
@@ -599,15 +910,20 @@ export async function startWebServer(
         const body = await readJsonBody(req);
         const windowDays =
           typeof body.windowDays === "number" && body.windowDays > 0 ? Math.min(365, body.windowDays) : 30;
-        const summary = await refreshLocalTelemetry(paths, { windowDays });
-        sendJson(res, 200, { ok: true, summary, report: scanWorkspace(paths) });
+        let summary;
+        try {
+          summary = await refreshLocalTelemetry(paths, { windowDays });
+        } finally {
+          scanCache.invalidate();
+        }
+        sendJson(res, 200, { ok: true, summary, report: scanCache.refresh() });
         return;
       }
 
       if (pathname === "/api/registry-search" && method === "POST") {
         const body = await readJsonBody(req);
         const query = String(body.query ?? "").trim();
-        const report = scanWorkspace(paths);
+        const report = scanCache.get();
         const installed = new Set(report.skills.map((s) => s.name.toLowerCase()));
         const result = await searchUpstreamRegistries(query, installed);
         sendJson(res, 200, { ok: true, ...result });
@@ -619,7 +935,7 @@ export async function startWebServer(
         const repo = String(body.repo ?? "").trim();
         const skillName = typeof body.skillName === "string" ? body.skillName.trim() : undefined;
         const subpath = typeof body.subpath === "string" ? body.subpath.trim() : undefined;
-        const report = scanWorkspace(paths);
+        const report = scanCache.get();
         const preview = await previewSkillInstall(repo, skillName, report.skills, subpath || undefined);
         sendJson(res, 200, { ok: true, preview });
         return;
@@ -636,20 +952,25 @@ export async function startWebServer(
           typeof body.expectedCommitSha === "string" && body.expectedCommitSha.trim()
             ? body.expectedCommitSha.trim()
             : undefined;
-        const result = await installSkillFromGitHub(paths, {
-          repo,
-          skillName,
-          subpath,
-          agents,
-          overwrite,
-          expectedCommitSha,
-        });
+        let result;
+        try {
+          result = await installSkillFromGitHub(paths, {
+            repo,
+            skillName,
+            subpath,
+            agents,
+            overwrite,
+            expectedCommitSha,
+          });
+          if (result.installed) invalidateUpdateCache(paths, [skillName]);
+        } finally {
+          scanCache.invalidate();
+        }
         if (!result.installed) {
           sendJson(res, 400, { ok: false, error: result.message, result });
           return;
         }
-        invalidateUpdateCache(paths, [skillName]);
-        sendJson(res, 200, { ok: true, result, report: scanWorkspace(paths) });
+        sendJson(res, 200, { ok: true, result, report: scanCache.refresh() });
         return;
       }
 
@@ -696,32 +1017,36 @@ export async function startWebServer(
           const failed: Array<{ name: string; error: string }> = [];
           const details: string[] = [];
 
-          for (const item of items) {
-            const name = String(item.name).trim();
-            const kind = item.kind as "utf8-bom" | "skill-md-casing";
-            const dirs = resolveDefectDirs(name, kind);
-            if (dirs.length === 0) {
-              skippedCount++;
-              continue;
-            }
-            try {
-              const resFix = fixSafeLintDefectWithSnapshot(paths, name, dirs, kind);
-              if (resFix.fixedCount > 0) {
-                fixedCount += resFix.fixedCount;
-                fixedNames.push(name);
-                details.push(`${name}: ${resFix.message}（快照 ${resFix.snapshotIds.join(", ")}）`);
-              } else {
+          try {
+            for (const item of items) {
+              const name = String(item.name).trim();
+              const kind = item.kind as "utf8-bom" | "skill-md-casing";
+              const dirs = resolveDefectDirs(name, kind);
+              if (dirs.length === 0) {
                 skippedCount++;
+                continue;
               }
-              if (resFix.conflicts.length > 0) {
-                conflicts.push(...resFix.conflicts);
+              try {
+                const resFix = fixSafeLintDefectWithSnapshot(paths, name, dirs, kind);
+                if (resFix.fixedCount > 0) {
+                  fixedCount += resFix.fixedCount;
+                  fixedNames.push(name);
+                  details.push(`${name}: ${resFix.message}（快照 ${resFix.snapshotIds.join(", ")}）`);
+                } else {
+                  skippedCount++;
+                }
+                if (resFix.conflicts.length > 0) {
+                  conflicts.push(...resFix.conflicts);
+                }
+              } catch (err) {
+                failed.push({ name, error: err instanceof Error ? err.message : String(err) });
               }
-            } catch (err) {
-              failed.push({ name, error: err instanceof Error ? err.message : String(err) });
             }
-          }
 
-          invalidateUpdateCache(paths, fixedNames);
+            invalidateUpdateCache(paths, fixedNames);
+          } finally {
+            scanCache.invalidate();
+          }
           const parts: string[] = [];
           if (fixedCount > 0) parts.push(`已无损修复 ${fixedCount} 处问题`);
           if (conflicts.length > 0) parts.push(`${conflicts.length} 处因存在重名冲突已跳过`);
@@ -736,7 +1061,7 @@ export async function startWebServer(
             failed,
             message,
             details,
-            report: scanWorkspace(paths),
+            report: scanCache.refresh(),
           });
           return;
         }
@@ -753,9 +1078,14 @@ export async function startWebServer(
           return;
         }
         const dirs = resolveDefectDirs(name, kind);
-        const resFix = fixSafeLintDefectWithSnapshot(paths, name, dirs, kind);
-        if (resFix.fixedCount > 0) invalidateUpdateCache(paths, [name]);
-        sendJson(res, 200, { ok: true, ...resFix, report: scanWorkspace(paths) });
+        let resFix;
+        try {
+          resFix = fixSafeLintDefectWithSnapshot(paths, name, dirs, kind);
+          if (resFix.fixedCount > 0) invalidateUpdateCache(paths, [name]);
+        } finally {
+          scanCache.invalidate();
+        }
+        sendJson(res, 200, { ok: true, ...resFix, report: scanCache.refresh() });
         return;
       }
 
@@ -776,17 +1106,22 @@ export async function startWebServer(
           sendJson(res, plan.found && plan.targetDir ? 200 : 400, { ok: plan.found && Boolean(plan.targetDir), plan });
           return;
         }
-        const result = rollbackSkillSnapshot(paths, snapshotId, currentSkill);
+        let result;
+        try {
+          result = rollbackSkillSnapshot(paths, snapshotId, currentSkill);
+          if (result.restored && targetSnap?.skill) invalidateUpdateCache(paths, [targetSnap.skill]);
+        } finally {
+          scanCache.invalidate();
+        }
         if (!result.restored) {
           sendJson(res, 400, { ok: false, error: result.message, result });
           return;
         }
-        if (targetSnap?.skill) invalidateUpdateCache(paths, [targetSnap.skill]);
         sendJson(res, 200, {
           ok: true,
           result,
           snapshots: listSnapshots(paths),
-          report: scanWorkspace(paths),
+          report: scanCache.refresh(),
         });
         return;
       }
@@ -799,43 +1134,47 @@ export async function startWebServer(
         const report = scanWorkspace(paths);
         const results = [];
         const missing: string[] = [];
-        for (const name of names) {
-          const sk = report.skills.find((s) => s.name === name);
-          if (!sk) {
-            missing.push(name);
-            continue;
-          }
-          try {
-            const applyRes = await applySkillUpdate(sk, paths, { force, riskAcknowledged });
-            results.push(applyRes);
-            if (applyRes.updated) {
-              logInfo("update", `updated ${name}`, {
-                filesWritten: applyRes.filesWritten,
-                filesDeleted: applyRes.filesDeleted ?? 0,
-                copies: applyRes.copiesUpdated,
-                remoteVersion: applyRes.remoteVersion,
-              });
-            } else {
-              logWarn("update", `not updated ${name}`, { message: applyRes.message, blockedByRisk: applyRes.blockedByRisk ?? false });
+        try {
+          for (const name of names) {
+            const sk = report.skills.find((s) => s.name === name);
+            if (!sk) {
+              missing.push(name);
+              continue;
             }
-          } catch (err) {
-            logError("update", `apply failed for ${name}`, describeError(err));
-            results.push({
-              skill: name,
-              updated: false,
-              snapshotPaths: [],
-              copiesUpdated: 0,
-              filesWritten: 0,
-              filesDeleted: 0,
-              preservedConfigs: [],
-              message: err instanceof Error ? err.message : String(err),
-            });
+            try {
+              const applyRes = await applySkillUpdate(sk, paths, { force, riskAcknowledged });
+              results.push(applyRes);
+              if (applyRes.updated) {
+                logInfo("update", `updated ${name}`, {
+                  filesWritten: applyRes.filesWritten,
+                  filesDeleted: applyRes.filesDeleted ?? 0,
+                  copies: applyRes.copiesUpdated,
+                  remoteVersion: applyRes.remoteVersion,
+                });
+              } else {
+                logWarn("update", `not updated ${name}`, { message: applyRes.message, blockedByRisk: applyRes.blockedByRisk ?? false });
+              }
+            } catch (err) {
+              logError("update", `apply failed for ${name}`, describeError(err));
+              results.push({
+                skill: name,
+                updated: false,
+                snapshotPaths: [],
+                copiesUpdated: 0,
+                filesWritten: 0,
+                filesDeleted: 0,
+                preservedConfigs: [],
+                message: err instanceof Error ? err.message : String(err),
+              });
+            }
           }
+          if (missing.length > 0) logWarn("update", "update requested unknown skills", { missing });
+          invalidateUpdateCache(paths, results.map((r) => r.skill));
+        } finally {
+          scanCache.invalidate();
         }
-        if (missing.length > 0) logWarn("update", "update requested unknown skills", { missing });
-        invalidateUpdateCache(paths, results.map((r) => r.skill));
         const allOk = missing.length === 0 && results.every((r) => r.updated || r.copiesUpdated === 0);
-        sendJson(res, 200, { ok: missing.length === 0, results, missing, allOk, logPath: getLogFilePath(), report: scanWorkspace(paths) });
+        sendJson(res, 200, { ok: missing.length === 0, results, missing, allOk, logPath: getLogFilePath(), report: scanCache.refresh() });
         return;
       }
 
@@ -895,8 +1234,15 @@ export async function startWebServer(
     }
   });
 
+  server.on("close", () => {
+    scanCache.dispose();
+  });
+
   await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
+    server.once("error", (err) => {
+      scanCache.dispose();
+      reject(err);
+    });
     server.listen(port, "127.0.0.1", () => resolve());
   });
 

@@ -8,11 +8,10 @@ import type {
   SkillInstance,
   UnifiedSkill,
 } from "../types.js";
-import { detectInstalledAgents } from "./agents.js";
-import { isExecutableScriptPath } from "./diff-preview.js";
+import { buildPathDirIndex, detectInstalledAgents } from "./agents.js";
 import { classifyCrossAgentDiff, probeInstanceDefects } from "./doctor.js";
 import { parseFrontmatter } from "./frontmatter.js";
-import { computeSkillContentHash, walkSkillFiles } from "./hash.js";
+import { inspectPhysicalSkillDir, type PhysicalSkillFacts } from "./hash.js";
 import { getKnownAgentIds, refreshAgentRegistry, type RuntimePaths } from "./paths.js";
 import { loadSourceIndexes, resolveOwnerAndSource } from "./sources.js";
 import { readStashManifest } from "./stash.js";
@@ -23,6 +22,7 @@ function inspectSkillDir(
   agent: AgentId,
   entryPath: string,
   status: "active" | "stashed",
+  factsCache: Map<string, PhysicalSkillFacts>,
   overrideLinkTarget?: string
 ): SkillInstance {
   let isLink = false;
@@ -58,46 +58,33 @@ function inspectSkillDir(
     }
   }
 
-  let hasSkillMd = false;
-  let mdText = "";
-  let mtimeMs = 0;
-  let lineCount = 0;
-  let scriptFiles: string[] = [];
   if (realPath && !isBrokenLink) {
-    // Locate the actual SKILL.md entry case-insensitively: on case-sensitive
-    // filesystems a mis-cased "skill.md" must still be readable (Doctor flags it separately).
-    let mdEntry: string | undefined;
-    try {
-      const entries = fs.readdirSync(realPath);
-      mdEntry = entries.find((e) => e === "SKILL.md") ?? entries.find((e) => /^skill\.md$/i.test(e));
-    } catch {
-      mdEntry = undefined;
+    let facts = factsCache.get(realPath);
+    if (!facts) {
+      facts = inspectPhysicalSkillDir(realPath);
+      factsCache.set(realPath, facts);
     }
-    const mdPath = path.join(realPath, mdEntry ?? "SKILL.md");
-    if (mdEntry) {
-      hasSkillMd = true;
-      try {
-        mdText = fs.readFileSync(mdPath, "utf8");
-        mtimeMs = fs.statSync(mdPath).mtimeMs;
-        lineCount = mdText === "" ? 0 : mdText.replace(/\r\n/g, "\n").split("\n").length;
-      } catch {
-        mdText = "";
-      }
-    }
-    try {
-      const files = walkSkillFiles(realPath, { includeNoise: false });
-      scriptFiles = Array.from(files.keys())
-        .filter((rel) => isExecutableScriptPath(rel))
-        .sort();
-    } catch {
-      scriptFiles = [];
-    }
+    return {
+      name,
+      agent,
+      path: entryPath,
+      realPath,
+      status,
+      isLink,
+      linkTarget,
+      isBrokenLink,
+      hasSkillMd: facts.hasSkillMd,
+      hasScripts: facts.scriptFiles.length > 0,
+      scriptFiles: facts.scriptFiles,
+      lineCount: facts.lineCount,
+      contentHash: facts.contentHash,
+      frontmatter: facts.frontmatter,
+      descriptionLength: (facts.frontmatter.description ?? "").length,
+      mtimeMs: facts.mtimeMs,
+    };
   }
 
-  const { frontmatter } = parseFrontmatter(mdText);
-  const contentHash =
-    realPath && !isBrokenLink ? computeSkillContentHash(realPath) : "BROKEN";
-
+  const { frontmatter } = parseFrontmatter("");
   return {
     name,
     agent,
@@ -107,14 +94,14 @@ function inspectSkillDir(
     isLink,
     linkTarget,
     isBrokenLink,
-    hasSkillMd,
-    hasScripts: scriptFiles.length > 0,
-    scriptFiles,
-    lineCount,
-    contentHash,
+    hasSkillMd: false,
+    hasScripts: false,
+    scriptFiles: [],
+    lineCount: 0,
+    contentHash: "BROKEN",
     frontmatter,
-    descriptionLength: (frontmatter.description ?? "").length,
-    mtimeMs,
+    descriptionLength: 0,
+    mtimeMs: 0,
   };
 }
 
@@ -125,6 +112,10 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
   const stashManifest = readStashManifest(paths, { allowMigrate: false, allowCorruptBackup: false });
   const cachedTelemetry = readCachedTelemetry(paths);
   const byName = new Map<string, SkillInstance[]>();
+  const factsCache = new Map<string, PhysicalSkillFacts>();
+  const gitRemoteCache = new Map<string, string | undefined>();
+  // Build one shared PATH directory index for this scan (used by both agent detection and Doctor CLI checks)
+  const sharedPathIndex = buildPathDirIndex({ envPath: paths.envPath });
 
   const pushInstance = (inst: SkillInstance) => {
     const arr = byName.get(inst.name) ?? [];
@@ -145,7 +136,7 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
       const fullPath = path.join(dir, entry.name);
-      pushInstance(inspectSkillDir(entry.name, agent, fullPath, "active"));
+      pushInstance(inspectSkillDir(entry.name, agent, fullPath, "active", factsCache));
     }
   }
 
@@ -159,11 +150,11 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
     if (entry.kind === "link") {
       seenStashed.add(key);
       pushInstance(
-        inspectSkillDir(entry.name, entry.agent, entry.originalPath, "stashed", entry.linkTarget)
+        inspectSkillDir(entry.name, entry.agent, entry.originalPath, "stashed", factsCache, entry.linkTarget)
       );
     } else if (entry.stashPath && fs.existsSync(entry.stashPath)) {
       seenStashed.add(key);
-      pushInstance(inspectSkillDir(entry.name, entry.agent, entry.stashPath, "stashed"));
+      pushInstance(inspectSkillDir(entry.name, entry.agent, entry.stashPath, "stashed", factsCache));
     }
   }
 
@@ -185,7 +176,7 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
         const key = `${agent}:${entry.name}`;
         if (seenStashed.has(key)) continue;
         seenStashed.add(key);
-        pushInstance(inspectSkillDir(entry.name, agent, path.join(sDir, entry.name), "stashed"));
+        pushInstance(inspectSkillDir(entry.name, agent, path.join(sDir, entry.name), "stashed", factsCache));
       }
     }
   }
@@ -223,12 +214,14 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
       distinctRealPaths,
       primary.frontmatter,
       indexes,
-      paths
+      paths,
+      gitRemoteCache
     );
 
     const defects: RuntimeDefect[] = [];
     for (const inst of instances) {
-      defects.push(...probeInstanceDefects(inst, paths));
+      const preloaded = inst.realPath ? factsCache.get(inst.realPath) : undefined;
+      defects.push(...probeInstanceDefects(inst, paths, { preloaded, pathIndex: sharedPathIndex }));
     }
 
     // Check cross-agent physical duplicate diff (only among active instances)
@@ -306,7 +299,7 @@ export function scanWorkspace(paths: RuntimePaths): ScanReport {
   const agents = detectInstalledAgents(
     agentSpecs,
     { byAgentActive, byAgentStashed },
-    { probePath: paths.probePath, envPath: paths.envPath }
+    { probePath: paths.probePath, envPath: paths.envPath, pathIndex: sharedPathIndex }
   );
 
   return {

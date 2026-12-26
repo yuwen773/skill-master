@@ -7,33 +7,12 @@ import type {
   UpdateChannel,
   UpdateDiffPreview,
 } from "../types.js";
-import { computeSkillContentHash, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
+import { computeSkillContentHash, isExecutableScriptPath, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
 import { fetchRepoTree, getGitHubToken, resolveExpectedBaseline } from "./updater.js";
 import { encodeGithubPath, resolveContainedRemotePath } from "./remote-path.js";
 import { fetchWithRetry, isTimeoutError } from "./fetch-with-retry.js";
 
-const SCRIPT_EXTENSIONS = new Set([
-  ".sh",
-  ".bash",
-  ".zsh",
-  ".ps1",
-  ".psm1",
-  ".bat",
-  ".cmd",
-  ".py",
-  ".js",
-  ".mjs",
-  ".cjs",
-  ".ts",
-  ".mts",
-  ".rb",
-  ".pl",
-]);
-
-export function isExecutableScriptPath(relPath: string): boolean {
-  const ext = path.extname(relPath).toLowerCase();
-  return SCRIPT_EXTENSIONS.has(ext);
-}
+export { isExecutableScriptPath };
 
 export function isBinaryBuffer(buf: Buffer): boolean {
   const limit = Math.min(buf.length, 4096);

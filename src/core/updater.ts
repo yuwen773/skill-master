@@ -172,17 +172,29 @@ export async function detectSkillSubpathInRepo(
   return { repo, commitSha: tree.commitSha, ...matched };
 }
 
+const GH_TOKEN_CACHE_TTL_MS = 5000;
+let cachedGhCliToken: { token: string; fetchedAt: number } | null = null;
+
 export function getGitHubToken(): string | undefined {
   if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
   if (process.env.GH_TOKEN) return process.env.GH_TOKEN;
+  const now = Date.now();
+  if (cachedGhCliToken && now - cachedGhCliToken.fetchedAt < GH_TOKEN_CACHE_TTL_MS) {
+    return cachedGhCliToken.token;
+  }
   try {
     const token = execFileSync("gh", ["auth", "token"], {
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
       encoding: "utf8",
     }).trim();
-    return token || undefined;
+    if (token) {
+      cachedGhCliToken = { token, fetchedAt: now };
+      return token;
+    }
+    return undefined;
   } catch {
+    // Never cache failures so transient gh errors recover immediately
     return undefined;
   }
 }

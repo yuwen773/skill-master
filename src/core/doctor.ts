@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -8,29 +7,19 @@ import type {
   RuntimeDefect,
   SkillInstance,
 } from "../types.js";
-import { computeSkillContentHash, isNoisePath, isPreservedLocalConfig, walkSkillFiles } from "./hash.js";
+import { findExecutableOnPath, type PathDirIndex } from "./agents.js";
+import { isNoisePath, isPreservedLocalConfig, type PhysicalSkillFacts, walkSkillFiles } from "./hash.js";
 import type { RuntimePaths } from "./paths.js";
 import { createSkillSnapshot } from "./snapshots.js";
 import { readUserRegistry, refreshBindingBaselines, writeUserRegistry } from "./sources.js";
 
-const cliCache = new Map<string, boolean>();
-
-function hasCliOnPath(bin: string): boolean {
-  if (cliCache.has(bin)) return cliCache.get(bin)!;
-  let found = false;
-  try {
-    const cmd = process.platform === "win32" ? "where.exe" : "which";
-    execFileSync(cmd, [bin], { stdio: "ignore", timeout: 2500 });
-    found = true;
-  } catch {
-    found = false;
-  }
+function hasCliOnPath(bin: string, opts?: { envPath?: string; pathIndex?: PathDirIndex }): boolean {
+  let found = Boolean(findExecutableOnPath([bin], { envPath: opts?.envPath, index: opts?.pathIndex }));
   if (!found && bin === "soffice" && process.platform === "win32") {
     found =
       fs.existsSync("C:\\Program Files\\LibreOffice\\program\\soffice.exe") ||
       fs.existsSync("C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe");
   }
-  cliCache.set(bin, found);
   return found;
 }
 
@@ -44,9 +33,11 @@ const DEDICATED_HOST_BINARIES: Record<string, { bin: string; label: string; seve
 
 export function probeInstanceDefects(
   inst: SkillInstance,
-  paths: RuntimePaths
+  paths: RuntimePaths,
+  context?: { preloaded?: PhysicalSkillFacts; pathIndex?: PathDirIndex }
 ): RuntimeDefect[] {
   const defects: RuntimeDefect[] = [];
+  const preloaded = context?.preloaded;
 
   if (inst.status === "stashed") return defects;
 
@@ -67,10 +58,15 @@ export function probeInstanceDefects(
   // on case-sensitive filesystems a mis-cased file must be read so Doctor can
   // report BOM/YAML/casing defects instead of a bare "missing".
   let mdEntry: string | undefined;
-  if (inst.realPath) {
+  let wrongCase: string | undefined;
+  if (preloaded) {
+    mdEntry = preloaded.mdEntry;
+    wrongCase = preloaded.wrongCaseMdEntry;
+  } else if (inst.realPath) {
     try {
       const entries = fs.readdirSync(inst.realPath);
       mdEntry = entries.find((e) => e === "SKILL.md") ?? entries.find((e) => /^skill\.md$/i.test(e));
+      wrongCase = entries.find((e) => /^skill\.md$/i.test(e) && e !== "SKILL.md");
     } catch {
       mdEntry = undefined;
     }
@@ -101,14 +97,20 @@ export function probeInstanceDefects(
     });
   }
 
-  const mdPath = path.join(inst.realPath, mdEntry);
   let rawBuf: Buffer;
   let mdText = "";
-  try {
-    rawBuf = fs.readFileSync(mdPath);
-    mdText = rawBuf.toString("utf8");
-  } catch {
-    return defects;
+  if (preloaded) {
+    if (!preloaded.skillMdBuf) return defects;
+    rawBuf = preloaded.skillMdBuf;
+    mdText = preloaded.skillMdText;
+  } else {
+    const mdPath = path.join(inst.realPath, mdEntry);
+    try {
+      rawBuf = fs.readFileSync(mdPath);
+      mdText = rawBuf.toString("utf8");
+    } catch {
+      return defects;
+    }
   }
 
   // === Doctor v2: Six Silent Failures (BOM, casing, YAML colon, underscore keys) ===
@@ -126,22 +128,16 @@ export function probeInstanceDefects(
   }
 
   // 2. Exact filename casing check on disk (Windows hides skill.md vs SKILL.md)
-  try {
-    const dirEntries = fs.readdirSync(inst.realPath);
-    const wrongCase = dirEntries.find((e) => /^skill\.md$/i.test(e) && e !== "SKILL.md");
-    if (wrongCase) {
-      defects.push({
-        skill: inst.name,
-        agent: inst.agent,
-        severity: "MEDIUM",
-        kind: "skill-md-casing",
-        category: "silent-failure",
-        detail: `Filename on disk is "${wrongCase}" instead of uppercase "SKILL.md"; case-sensitive loaders will silently ignore it.`,
-        suggestion: `Rename "${wrongCase}" to "SKILL.md".`,
-      });
-    }
-  } catch {
-    // ignore unreadable directory listing
+  if (wrongCase) {
+    defects.push({
+      skill: inst.name,
+      agent: inst.agent,
+      severity: "MEDIUM",
+      kind: "skill-md-casing",
+      category: "silent-failure",
+      detail: `Filename on disk is "${wrongCase}" instead of uppercase "SKILL.md"; case-sensitive loaders will silently ignore it.`,
+      suggestion: `Rename "${wrongCase}" to "SKILL.md".`,
+    });
   }
 
   // 3. Unquoted colon inside single-line YAML frontmatter value (causes strict YAML parse errors)
@@ -267,12 +263,13 @@ export function probeInstanceDefects(
 
   // 7. Gemini CLI single-level depth limit (nested SKILL.md files silently disappear)
   if (inst.agent === "gemini") {
-    const allFiles = walkSkillFiles(inst.realPath, { includeNoise: false });
-    const nestedSkillMds = Array.from(allFiles.keys()).filter(
-      (rel) =>
-        rel.toLowerCase().endsWith("/skill.md") &&
-        !/^(?:references|examples|fixtures|tests?|templates)\//i.test(rel)
-    );
+    const nestedSkillMds = preloaded
+      ? preloaded.nestedSkillMds
+      : Array.from(walkSkillFiles(inst.realPath, { includeNoise: false }).keys()).filter(
+          (rel) =>
+            rel.toLowerCase().endsWith("/skill.md") &&
+            !/^(?:references|examples|fixtures|tests?|templates)\//i.test(rel)
+        );
     if (nestedSkillMds.length > 0) {
       defects.push({
         skill: inst.name,
@@ -372,7 +369,7 @@ export function probeInstanceDefects(
 
   // Dedicated host CLI probe (strictly matched to skill's own companion binary)
   const hostRule = DEDICATED_HOST_BINARIES[inst.name];
-  if (hostRule && !hasCliOnPath(hostRule.bin)) {
+  if (hostRule && !hasCliOnPath(hostRule.bin, { envPath: paths.envPath, pathIndex: context?.pathIndex })) {
     defects.push({
       skill: inst.name,
       agent: inst.agent,

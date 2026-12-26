@@ -660,10 +660,11 @@ function initPersistedAppearance() {
    ============================================================ */
 let loadScanSeq = 0;
 
-async function loadScan() {
+async function loadScan(opts = {}) {
   const seq = ++loadScanSeq;
+  const scanUrl = opts.force ? "/api/scan?refresh=1" : "/api/scan";
   const [scanData, snapData, telData, updData] = await Promise.all([
-    api("/api/scan"),
+    api(scanUrl),
     api("/api/snapshots").catch(() => ({ snapshots: [] })),
     api("/api/telemetry").catch(() => ({ summary: null })),
     api("/api/updates").catch(() => ({ results: [], checkedAt: null, needsRefresh: true })),
@@ -4800,7 +4801,7 @@ $("#btn-refresh").addEventListener("click", () => {
     [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
     { duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
   );
-  loadScan()
+  loadScan({ force: true })
     .then(() => showToast("已重新扫描本机技能"))
     .catch((err) => {
       if (!state.report) renderInitialLoadError(err);

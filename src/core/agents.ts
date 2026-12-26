@@ -244,39 +244,104 @@ export function resolveAgentSpecs(homeDir: string, configPath: string): AgentPro
   return Array.from(byId.values()).sort((a, b) => a.priority - b.priority);
 }
 
-/**
- * Pure-Node zero-spawn executable lookup on PATH (takes < 2ms for all providers combined).
- */
-export function findExecutableOnPath(
-  bins: string[],
-  opts?: { envPath?: string; platform?: NodeJS.Platform; pathExt?: string }
-): string | undefined {
-  if (!bins.length) return undefined;
+export interface PathDirIndex {
+  platform: NodeJS.Platform;
+  isWin: boolean;
+  exts: string[];
+  /** Ordered PATH directories paired with their filename set (null if unreadable/missing). */
+  entries: Array<{ dir: string; files: Set<string> | null }>;
+}
+
+const SYSTEM_PATH_CACHE_TTL_MS = 2000;
+let systemPathCache: { key: string; builtAt: number; index: PathDirIndex } | null = null;
+
+export function buildPathDirIndex(opts?: {
+  envPath?: string;
+  platform?: NodeJS.Platform;
+  pathExt?: string;
+  useCache?: boolean;
+}): PathDirIndex {
   const platform = opts?.platform ?? process.platform;
-  const rawPath = opts?.envPath ?? process.env.PATH ?? process.env.Path ?? "";
-  if (!rawPath) return undefined;
+  const isWin = platform === "win32";
+  const rawPath = opts?.envPath !== undefined ? opts.envPath : (process.env.PATH ?? process.env.Path ?? "");
+  const rawPathExt = isWin
+    ? (opts?.pathExt !== undefined ? opts.pathExt : (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD"))
+    : "";
+
+  const canUseCache =
+    (opts?.useCache ?? true) &&
+    opts?.envPath === undefined &&
+    opts?.platform === undefined &&
+    opts?.pathExt === undefined;
+  const cacheKey = `${platform}\0${rawPath}\0${rawPathExt}`;
+  const now = Date.now();
+  if (canUseCache && systemPathCache && systemPathCache.key === cacheKey && now - systemPathCache.builtAt < SYSTEM_PATH_CACHE_TTL_MS) {
+    return systemPathCache.index;
+  }
 
   const dirs = rawPath
-    .split(path.delimiter)
-    .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
-    .filter(Boolean);
+    ? rawPath
+        .split(path.delimiter)
+        .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
+        .filter(Boolean)
+    : [];
 
-  const isWin = platform === "win32";
   const exts = isWin
-    ? (opts?.pathExt ?? process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+    ? rawPathExt
         .split(";")
         .map((e) => e.trim().toLowerCase())
         .filter(Boolean)
     : [""];
 
+  const entries: Array<{ dir: string; files: Set<string> | null }> = [];
+  for (const dir of dirs) {
+    let files: Set<string> | null = null;
+    try {
+      const names = fs.readdirSync(dir);
+      files = new Set(isWin ? names.map((n) => n.toLowerCase()) : names);
+    } catch {
+      files = null;
+    }
+    entries.push({ dir, files });
+  }
+
+  const index: PathDirIndex = { platform, isWin, exts, entries };
+  if (canUseCache) {
+    systemPathCache = { key: cacheKey, builtAt: now, index };
+  }
+  return index;
+}
+
+export function clearPathIndexCache(): void {
+  systemPathCache = null;
+}
+
+/**
+ * Pure-Node zero-spawn executable lookup on PATH using a directory filename index.
+ * Still verifies matched candidates with statSync (following symlinks, requiring isFile)
+ * and POSIX X_OK so semantics match direct probing while eliminating ~9,400 wasted statSync calls.
+ */
+export function findExecutableOnPath(
+  bins: string[],
+  opts?: { envPath?: string; platform?: NodeJS.Platform; pathExt?: string; index?: PathDirIndex }
+): string | undefined {
+  if (!bins.length) return undefined;
+  const index = opts?.index ?? buildPathDirIndex(opts);
+  if (index.entries.length === 0) return undefined;
+
+  const { isWin, exts, entries } = index;
+
   for (const bin of bins) {
     const binLower = bin.toLowerCase();
     const hasExt = isWin && exts.some((ext) => binLower.endsWith(ext));
     const candidates = isWin ? (hasExt ? [bin] : exts.map((ext) => `${bin}${ext}`)) : [bin];
+    const lookupKeys = isWin ? candidates.map((c) => c.toLowerCase()) : candidates;
 
-    for (const dir of dirs) {
-      for (const fileName of candidates) {
-        const full = path.join(dir, fileName);
+    for (const { dir, files } of entries) {
+      if (!files) continue;
+      for (let i = 0; i < candidates.length; i++) {
+        if (!files.has(lookupKeys[i])) continue;
+        const full = path.join(dir, candidates[i]);
         try {
           const st = fs.statSync(full);
           if (!st.isFile()) continue;
@@ -285,7 +350,7 @@ export function findExecutableOnPath(
           }
           return bin;
         } catch {
-          // not present or not executable
+          // broken link, directory with matching name, or not executable
         }
       }
     }
@@ -299,9 +364,12 @@ export function detectInstalledAgents(
     byAgentActive: Record<AgentId, number>;
     byAgentStashed: Record<AgentId, number>;
   },
-  opts?: { probePath?: boolean; envPath?: string }
+  opts?: { probePath?: boolean; envPath?: string; pathIndex?: PathDirIndex }
 ): DetectedAgent[] {
   const shouldProbePath = opts?.probePath ?? true;
+  const pathIndex = shouldProbePath
+    ? (opts?.pathIndex ?? buildPathDirIndex({ envPath: opts?.envPath }))
+    : undefined;
 
   return specs.map((spec) => {
     const signals: AgentDetectionSignal[] = [];
@@ -311,7 +379,7 @@ export function detectInstalledAgents(
 
     let cliFound: string | undefined;
     if (shouldProbePath && spec.cliBins.length > 0) {
-      cliFound = findExecutableOnPath(spec.cliBins, { envPath: opts?.envPath });
+      cliFound = findExecutableOnPath(spec.cliBins, { envPath: opts?.envPath, index: pathIndex });
       if (cliFound) signals.push("cli-bin");
     }
 

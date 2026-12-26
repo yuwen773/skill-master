@@ -14,22 +14,8 @@ process.emitWarning = ((warning: unknown, ...args: unknown[]) => {
 }) as typeof process.emitWarning;
 
 import type { AgentId, UpdateChannel } from "../types.js";
-import { previewSkillUpdate } from "../core/diff-preview.js";
-import { discoverSkillsBatch, needsSourceBinding } from "../core/discovery.js";
-import { computeSkillContentHash } from "../core/hash.js";
-import { installSkillFromGitHub, previewSkillInstall } from "../core/installer.js";
-import { getKnownAgentIds, getRuntimePaths, type RuntimePaths } from "../core/paths.js";
-import { scanWorkspace } from "../core/scanner.js";
-import { listSnapshots, planRollback, rollbackSkillSnapshot } from "../core/snapshots.js";
-import { bindUserSource, computeCopyHashes, getUserBinding, parseGithubInput, setSkillChannel, unbindUserSource } from "../core/sources.js";
-import { fixSafeLintDefectWithSnapshot } from "../core/doctor.js";
+import { getKnownAgentIds, getRuntimePaths, normalizePathForCompare, type RuntimePaths } from "../core/paths.js";
 import { describeError, getLogFilePath, initLogger, logError, logWarn } from "../core/logger.js";
-import { stashSkill, unstashSkill } from "../core/stash.js";
-import { syncSkillCopy } from "../core/sync-copy.js";
-import { refreshLocalTelemetry } from "../core/telemetry.js";
-import { applySkillUpdate, checkUpdates, detectSkillSubpathInRepo } from "../core/updater.js";
-import { invalidateUpdateCache, mergeUpdateCache, readUpdateCache, replaceUpdateCache } from "../core/update-cache.js";
-import { startWebServer } from "../server/api.js";
 import { SKILL_MASTER_VERSION } from "../version.js";
 
 const BOOLEAN_FLAGS = new Set([
@@ -272,6 +258,7 @@ async function main(): Promise<void> {
       return;
 
     case "agents": {
+      const { scanWorkspace } = await import("../core/scanner.js");
       const report = scanWorkspace(paths);
       const showAll = Boolean(flags.all);
       const rows = showAll ? report.agents : report.agents.filter((a) => a.detected);
@@ -301,6 +288,7 @@ async function main(): Promise<void> {
     }
 
     case "doctor": {
+      const { scanWorkspace } = await import("../core/scanner.js");
       const report = scanWorkspace(paths);
       if (flags.fix) {
         const fixable = report.defects.filter(
@@ -337,6 +325,7 @@ async function main(): Promise<void> {
         }
         const fixResults: Array<{ skill: string; kind: string; fixedCount: number; conflicts: string[]; snapshotIds: string[]; refreshedBindings: string[] }> = [];
         if (!dryRun) {
+          const { fixSafeLintDefectWithSnapshot } = await import("../core/doctor.js");
           for (const g of groupList) {
             const r = fixSafeLintDefectWithSnapshot(paths, g.skill, g.dirs, g.kind);
             fixResults.push({ skill: g.skill, kind: g.kind, fixedCount: r.fixedCount, conflicts: r.conflicts, snapshotIds: r.snapshotIds, refreshedBindings: r.refreshedBindings });
@@ -417,6 +406,7 @@ async function main(): Promise<void> {
     }
 
     case "list": {
+      const { scanWorkspace } = await import("../core/scanner.js");
       const report = scanWorkspace(paths);
       const statusFilter = typeof flags.status === "string" ? flags.status : "all";
       if (!["active", "stashed", "standby", "all"].includes(statusFilter)) {
@@ -475,6 +465,7 @@ async function main(): Promise<void> {
         return;
       }
       const agents = parseAgentsFlag(flags.agent, paths);
+      const { stashSkill, unstashSkill } = await import("../core/stash.js");
       const allResults: Array<{ skill: string; agent: string; action: string; detail: string }> = [];
       const missing: string[] = [];
       const errors: Array<{ skill: string; error: string }> = [];
@@ -562,6 +553,7 @@ async function main(): Promise<void> {
         }
         from = parsedFrom[0];
       }
+      const { syncSkillCopy } = await import("../core/sync-copy.js");
       const plan = syncSkillCopy(paths, skillName, { from, to, dryRun });
       if (asJson) {
         console.log(JSON.stringify(plan, null, 2));
@@ -613,6 +605,10 @@ async function main(): Promise<void> {
     }
 
     case "discover": {
+      const [{ scanWorkspace }, { discoverSkillsBatch, needsSourceBinding }] = await Promise.all([
+        import("../core/scanner.js"),
+        import("../core/discovery.js"),
+      ]);
       const report = scanWorkspace(paths);
       const interactive = Boolean(flags.interactive);
       const targets =
@@ -746,12 +742,16 @@ async function main(): Promise<void> {
             continue;
           }
           const chosen = topList[pick - 1];
+          const [{ bindUserSource, computeCopyHashes }, { detectSkillSubpathInRepo }] = await Promise.all([
+            import("../core/sources.js"),
+            import("../core/updater.js"),
+          ]);
           const sk = report.skills.find((s) => s.name === r.skill);
           const realDirs = sk
             ? Array.from(new Set(sk.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p))))
             : [];
-          const baseHash = realDirs[0] ? computeSkillContentHash(realDirs[0]) : undefined;
           const copyHashes = computeCopyHashes(realDirs);
+          const baseHash = realDirs[0] ? copyHashes[normalizePathForCompare(realDirs[0])] : undefined;
           let subpath = chosen.subpath ?? "";
           if (!chosen.subpathVerified) {
             const det = await detectSkillSubpathInRepo(chosen.repo, r.skill);
@@ -775,6 +775,7 @@ async function main(): Promise<void> {
         process.exitCode = 2;
         return;
       }
+      const { bindUserSource, computeCopyHashes, getUserBinding, parseGithubInput } = await import("../core/sources.js");
       const parsed = parseGithubInput(repoInput);
       if (!parsed.repo) {
         console.error(`Invalid GitHub repository: ${repoInput}`);
@@ -784,6 +785,7 @@ async function main(): Promise<void> {
       const branch = typeof flags.branch === "string" ? flags.branch : undefined;
       let subpath = typeof flags.subpath === "string" ? flags.subpath : (parsed.subpath ?? "");
       if (flags.subpath === undefined && !parsed.subpath) {
+        const { detectSkillSubpathInRepo } = await import("../core/updater.js");
         console.log(`Scanning ${parsed.repo} for "${skillName}"...`);
         const detected = await detectSkillSubpathInRepo(parsed.repo, skillName, branch);
         if (detected.matchedSubpath !== null) {
@@ -800,13 +802,14 @@ async function main(): Promise<void> {
           return;
         }
       }
+      const { scanWorkspace } = await import("../core/scanner.js");
       const report = scanWorkspace(paths);
       const found = report.skills.find((s) => s.name === skillName);
       const realDirs = found
         ? Array.from(new Set(found.instances.map((i) => i.realPath).filter((p): p is string => Boolean(p))))
         : [];
-      const baseHash = realDirs[0] ? computeSkillContentHash(realDirs[0]) : undefined;
       const copyHashes = computeCopyHashes(realDirs);
+      const baseHash = realDirs[0] ? copyHashes[normalizePathForCompare(realDirs[0])] : undefined;
       const previousBinding = getUserBinding(paths, skillName);
       if (previousBinding?.repo && !asJson) {
         console.log(`Replacing existing binding: ${previousBinding.repo}${previousBinding.subpath ? "/" + previousBinding.subpath : ""} -> ${parsed.repo}`);
@@ -827,6 +830,7 @@ async function main(): Promise<void> {
         process.exitCode = 2;
         return;
       }
+      const { getUserBinding, unbindUserSource } = await import("../core/sources.js");
       const previousBinding = getUserBinding(paths, skillName);
       const ok = unbindUserSource(paths, skillName);
       if (asJson) {
@@ -847,6 +851,10 @@ async function main(): Promise<void> {
         process.exitCode = 2;
         return;
       }
+      const [{ scanWorkspace }, { setSkillChannel }] = await Promise.all([
+        import("../core/scanner.js"),
+        import("../core/sources.js"),
+      ]);
       const report = scanWorkspace(paths);
       if (!report.skills.some((s) => s.name === skillName)) {
         if (asJson) console.log(JSON.stringify({ ok: false, error: `Skill not found: ${skillName}` }, null, 2));
@@ -864,6 +872,12 @@ async function main(): Promise<void> {
     }
 
     case "check": {
+      const [{ scanWorkspace }, { checkUpdates }, { mergeUpdateCache, readUpdateCache, replaceUpdateCache }] =
+        await Promise.all([
+          import("../core/scanner.js"),
+          import("../core/updater.js"),
+          import("../core/update-cache.js"),
+        ]);
       const report = scanWorkspace(paths);
       const unknownNames = rest.filter((n) => !report.skills.some((s) => s.name === n));
       if (unknownNames.length > 0 && !asJson) {
@@ -933,6 +947,10 @@ async function main(): Promise<void> {
         process.exitCode = 2;
         return;
       }
+      const [{ scanWorkspace }, { previewSkillUpdate }] = await Promise.all([
+        import("../core/scanner.js"),
+        import("../core/diff-preview.js"),
+      ]);
       const report = scanWorkspace(paths);
       const sk = report.skills.find((s) => s.name === skillName);
       if (!sk) {
@@ -991,6 +1009,7 @@ async function main(): Promise<void> {
 
     case "snapshots": {
       const [skillFilter] = rest;
+      const { listSnapshots } = await import("../core/snapshots.js");
       const snaps = listSnapshots(paths, skillFilter);
       if (asJson) {
         console.log(JSON.stringify(snaps, null, 2));
@@ -1027,6 +1046,10 @@ async function main(): Promise<void> {
         process.exitCode = 2;
         return;
       }
+      const [{ scanWorkspace }, { listSnapshots, planRollback, rollbackSkillSnapshot }] = await Promise.all([
+        import("../core/scanner.js"),
+        import("../core/snapshots.js"),
+      ]);
       const report = scanWorkspace(paths);
       const targetSnap = listSnapshots(paths).find((s) => s.id === snapshotId);
       const currentSkill = targetSnap
@@ -1110,6 +1133,10 @@ async function main(): Promise<void> {
         return;
       }
       const days = typeof flags.days === "string" ? Number(flags.days) : 30;
+      const [{ refreshLocalTelemetry }, { scanWorkspace }] = await Promise.all([
+        import("../core/telemetry.js"),
+        import("../core/scanner.js"),
+      ]);
       const summary = await refreshLocalTelemetry(paths, { windowDays: days });
       const report = scanWorkspace(paths);
       if (asJson) {
@@ -1159,6 +1186,10 @@ async function main(): Promise<void> {
         process.exitCode = 2;
         return;
       }
+      const [{ scanWorkspace }, { installSkillFromGitHub, previewSkillInstall }] = await Promise.all([
+        import("../core/scanner.js"),
+        import("../core/installer.js"),
+      ]);
       const report = scanWorkspace(paths);
       const nameHint = typeof flags.name === "string" ? flags.name : undefined;
       const subpathHint = typeof flags.subpath === "string" ? flags.subpath : undefined;
@@ -1253,6 +1284,11 @@ async function main(): Promise<void> {
       if (effectiveDryRun && !dryRun) {
         console.log("[INFO] update --all without --yes: preview only, nothing will be written. Pass --yes to apply.");
       }
+      const [{ scanWorkspace }, { applySkillUpdate, checkUpdates }, { invalidateUpdateCache }] = await Promise.all([
+        import("../core/scanner.js"),
+        import("../core/updater.js"),
+        import("../core/update-cache.js"),
+      ]);
       const report = scanWorkspace(paths);
       let targetNames: string[] = [];
       if (updateAll) {
@@ -1337,6 +1373,7 @@ async function main(): Promise<void> {
         return;
       }
       const port = typeof flags.port === "string" ? Number(flags.port) : 4789;
+      const { startWebServer } = await import("../server/api.js");
       const { url } = await startWebServer(paths, port);
       printBanner();
       console.log(`  Workbench URL : ${url}`);
