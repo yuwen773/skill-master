@@ -17,6 +17,7 @@ import { isValidSkillName } from "./skill-name.js";
 import { createSkillSnapshot } from "./snapshots.js";
 import {
   bindUserSource,
+  computeCopyHashes,
   normalizeGithubRepo,
   parseGithubInput,
   readUserRegistry,
@@ -604,9 +605,12 @@ export async function installSkillFromGitHub(
   }
 
   // Immediately persist full Provenance binding (born tracked & Release-first updatable!)
-  const baseHash = computeSkillContentHash(canonicalDir);
+  const realCanonicalDir = fs.realpathSync(canonicalDir);
+  const baseHash = computeSkillContentHash(realCanonicalDir);
+  // Fresh per-copy baselines: overwrite reinstall changes content, so stale copyHashes must not survive.
+  const copyHashes = computeCopyHashes([realCanonicalDir]);
   const remoteTreeSha = tree.trees.get(subpath) ?? tree.commitSha;
-  bindUserSource(paths, skillName, repo, subpath, undefined, baseHash, undefined);
+  bindUserSource(paths, skillName, repo, subpath, undefined, baseHash, undefined, copyHashes);
   const reg = readUserRegistry(paths);
   if (reg.bindings[skillName]) {
     reg.bindings[skillName].lastTreeSha = remoteTreeSha;

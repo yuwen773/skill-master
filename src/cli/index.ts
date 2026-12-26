@@ -535,6 +535,13 @@ async function main(): Promise<void> {
         }
         return Array.from(new Set(parts));
       };
+      if (flags.to === undefined) {
+        console.error(
+          "Usage: skill-master sync <name> --to <agent,agent> [--from <agent>] [--dry-run] [--json]"
+        );
+        process.exitCode = 2;
+        return;
+      }
       const to = parseAgentList(flags.to, "to");
       if (!to) return;
       if (to.length === 0) {
@@ -786,11 +793,12 @@ async function main(): Promise<void> {
       let subpath = typeof flags.subpath === "string" ? flags.subpath : (parsed.subpath ?? "");
       if (flags.subpath === undefined && !parsed.subpath) {
         const { detectSkillSubpathInRepo } = await import("../core/updater.js");
-        console.log(`Scanning ${parsed.repo} for "${skillName}"...`);
+        const progress = asJson ? console.error : console.log;
+        progress(`Scanning ${parsed.repo} for "${skillName}"...`);
         const detected = await detectSkillSubpathInRepo(parsed.repo, skillName, branch);
         if (detected.matchedSubpath !== null) {
           subpath = detected.matchedSubpath;
-          console.log(`Auto-detected subpath: ${subpath || "(repo root)"} [${detected.reason}]`);
+          progress(`Auto-detected subpath: ${subpath || "(repo root)"} [${detected.reason}]`);
         } else if (detected.reason === "ambiguous") {
           console.error(`Multiple skills found in ${parsed.repo}. Re-run with --subpath <one of>:`);
           for (const c of detected.candidates) console.error(`  - ${c || "(root)"}`);
@@ -1282,7 +1290,9 @@ async function main(): Promise<void> {
         return;
       }
       if (effectiveDryRun && !dryRun) {
-        console.log("[INFO] update --all without --yes: preview only, nothing will be written. Pass --yes to apply.");
+        const info = "[INFO] update --all without --yes: preview only, nothing will be written. Pass --yes to apply.";
+        if (asJson) console.error(info);
+        else console.log(info);
       }
       const [{ scanWorkspace }, { applySkillUpdate, checkUpdates }, { invalidateUpdateCache }] = await Promise.all([
         import("../core/scanner.js"),
@@ -1291,11 +1301,26 @@ async function main(): Promise<void> {
       ]);
       const report = scanWorkspace(paths);
       let targetNames: string[] = [];
+      const checkErrors: Array<{ skill: string; error: string }> = [];
       if (updateAll) {
         const checks = await checkUpdates(report.skills, paths);
+        for (const c of checks) {
+          if (c.status === "error") {
+            const error = c.error ?? "update check failed";
+            checkErrors.push({ skill: c.name, error });
+            if (!asJson) console.error(`[ERROR] ${c.name}: ${error}`);
+          }
+        }
         targetNames = checks.filter((c) => c.status === "update-available").map((c) => c.name);
         if (targetNames.length === 0) {
-          console.log("All tracked skills are already up to date.");
+          if (asJson) {
+            console.log(JSON.stringify({ results: [], missing: [], errors: checkErrors }, null, 2));
+          } else if (checkErrors.length > 0) {
+            console.error(`Update check failed for ${checkErrors.length} skill(s); nothing was updated.`);
+          } else {
+            console.log("All tracked skills are already up to date.");
+          }
+          if (checkErrors.length > 0) process.exitCode = 1;
           return;
         }
       } else {
@@ -1309,7 +1334,8 @@ async function main(): Promise<void> {
               console.error(`[MISSING] No skills found for suite repo: ${arg}`);
               process.exitCode = 1;
             } else {
-              console.log(`[SUITE] Expanded ${arg} -> ${suiteMatches.length} skills`);
+              if (asJson) console.error(`[SUITE] Expanded ${arg} -> ${suiteMatches.length} skills`);
+              else console.log(`[SUITE] Expanded ${arg} -> ${suiteMatches.length} skills`);
               targetNames.push(...suiteMatches);
             }
           } else {
@@ -1353,9 +1379,16 @@ async function main(): Promise<void> {
       }
       invalidateUpdateCache(paths, updateResults.map((r) => r.skill));
       if (asJson) {
-        console.log(JSON.stringify({ results: updateResults, missing: updateMissing, errors: updateErrors }, null, 2));
+        console.log(
+          JSON.stringify(
+            { results: updateResults, missing: updateMissing, errors: [...checkErrors, ...updateErrors] },
+            null,
+            2
+          )
+        );
       }
       if (
+        checkErrors.length > 0 ||
         updateMissing.length > 0 ||
         updateErrors.length > 0 ||
         updateResults.some((r) => r.blockedByRisk || (!r.updated && !effectiveDryRun && !r.message.startsWith("[DRY-RUN]")))
